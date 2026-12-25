@@ -235,13 +235,14 @@ namespace VRChatTools.Crossings
             int oi,
             Mesh scratch,
             List<Rig.PoseDefinition> poses,
-            string stateLabel, GeometryCache[] poseCaches=null)
+            string stateLabel, GeometryCache[] poseCaches=null,
+            List<Region> probeOut = null, HashSet<int> probeRenderers = null)
         {
             clone.SyncFromLive();
             var rig=Rig.PoseRigContext.Capture(clone.Target,clone.Animator);
             if(!rig.HasRestHumanPose)
                 throw new InvalidOperationException("Could not bind the runtime skeleton. Try Scan live frame.");
-            Measure(clone.Target,originals,clone.Targets,bi,oi,scratch,rig,poses,stateLabel,poseCaches);
+            Measure(clone.Target,originals,clone.Targets,bi,oi,scratch,rig,poses,stateLabel,poseCaches,probeOut,probeRenderers);
             if(settings.ReferenceSlot<0 && settings.ExtraBodies!=null && settings.ExtraBodies.Count>0)
             {
                 foreach(var eb in settings.ExtraBodies)
@@ -249,7 +250,7 @@ namespace VRChatTools.Crossings
                     if(!eb) continue;
                     int ebi=Array.IndexOf(originals,eb);
                     if(ebi>=0 && ebi!=bi && Visible(clone.Targets[ebi]))
-                        Measure(clone.Target,originals,clone.Targets,ebi,oi,scratch,rig,poses,stateLabel,poseCaches);
+                        Measure(clone.Target,originals,clone.Targets,ebi,oi,scratch,rig,poses,stateLabel,poseCaches,probeOut,probeRenderers);
                 }
             }
         }
@@ -566,6 +567,8 @@ namespace VRChatTools.Crossings
                     bool[] baseVis=new bool[originals.Length];
                     int[] baseBsHash=new int[originals.Length];
                     int[] baseTopoId=new int[originals.Length];
+                    Bounds[] baseBounds=new Bounds[originals.Length];
+                    bool[] hasBaseBounds=new bool[originals.Length];
                     int BlendHash(SkinnedMeshRenderer smr)
                     {
                         if(!smr || !smr.sharedMesh) return 0;
@@ -578,6 +581,7 @@ namespace VRChatTools.Crossings
                         baseVis[ri]=Visible(originals[ri]);
                         baseBsHash[ri]=BlendHash(originals[ri]);
                         baseTopoId[ri]=(initTopos!=null && ri<initTopos.Length) ? initTopos[ri] : 0;
+                        if(baseVis[ri] && originals[ri]) { baseBounds[ri]=originals[ri].bounds; hasBaseBounds[ri]=true; }
                     }
                     var activeEffects=new List<(int ReqIdx, string DisplayName, string LiveKey, AnimatorControllerParameterType Type, float TargetVal, string Label, HashSet<int> ChangedRenderers, Bounds ChangedBounds, bool HasBounds)>();
 
@@ -668,6 +672,11 @@ namespace VRChatTools.Crossings
                                     {
                                         if(!hasCb) { cb=originals[ri].bounds; hasCb=true; }
                                         else cb.Encapsulate(originals[ri].bounds);
+                                    }
+                                    else if(hasBaseBounds[ri])
+                                    {
+                                        if(!hasCb) { cb=baseBounds[ri]; hasCb=true; }
+                                        else cb.Encapsulate(baseBounds[ri]);
                                     }
                                 }
                             }
@@ -774,9 +783,136 @@ namespace VRChatTools.Crossings
                             if(!allHeld) continue;
                             if(!settings.ForceMenuTrials && pState!=null && seen.ContainsKey(pState)) continue;
                             Coverage.Add("Tested interaction combo: "+pLabel);
+                            int beforeRaw=Results.Count;
                             MeasureDisposableRuntimeSnapshot(clone,originals,bi,oi,scratch,sweepPoses,pLabel,poseCaches);
                             if(pState!=null) seen[pState]=pLabel;
                             pairSwept++; swept++;
+
+                            // Exact 1-leave-out causal isolation for packed 3..4-toggle configs:
+                            // Strip innocent bystander toggles whenever a combo triggers a novel or worsened spot.
+                            if(cfg.Count>=3 && !segmentCapReached && Results.Count>beforeRaw)
+                            {
+                                var singleLabels=new HashSet<string>(cfg.Select(idx=>activeEffects[idx].Label),StringComparer.Ordinal);
+                                var novel=new List<Region>();
+                                for(int ri=beforeRaw;ri<Results.Count;ri++)
+                                {
+                                    var occ=Results[ri];
+                                    if(occ.Contact || occ.Visibility<CrossingIndex.Exposure.Uncertain) continue;
+                                    string occBase=CrossingReport.BasePoseOf(occ.Pose);
+                                    bool alreadyCovered=false;
+                                    for(int prevIdx=0;prevIdx<beforeRaw;prevIdx++)
+                                    {
+                                        var prev=Results[prevIdx];
+                                        if(!RegionsOverlap(prev,occ)) continue;
+                                        if(!string.Equals(CrossingReport.BasePoseOf(prev.Pose),occBase,StringComparison.Ordinal)) continue;
+                                        if(!string.IsNullOrEmpty(prev.State) && !singleLabels.Contains(prev.State)) continue;
+                                        if(prev.Visibility>=occ.Visibility && prev.DepthMm>=occ.DepthMm-0.15f)
+                                        { alreadyCovered=true; break; }
+                                    }
+                                    if(!alreadyCovered) novel.Add(occ);
+                                }
+
+                                if(novel.Count>0)
+                                {
+                                    var novelRenderers=new HashSet<int>(novel.Select(n=>n.RendererIndex));
+                                    var novelPoseNames=new HashSet<string>(novel.Select(n=>CrossingReport.BasePoseOf(n.Pose)),StringComparer.Ordinal);
+                                    var novelPoseDefs=new List<Rig.PoseDefinition>();
+                                    var novelPoseCaches=new List<GeometryCache>();
+                                    for(int spIdx=0;spIdx<sweepPoses.Count;spIdx++)
+                                    {
+                                        if(!novelPoseNames.Contains(sweepPoses[spIdx].Name)) continue;
+                                        novelPoseDefs.Add(sweepPoses[spIdx]);
+                                        if(poseCaches!=null && spIdx<poseCaches.Length) novelPoseCaches.Add(poseCaches[spIdx]);
+                                    }
+                                    var probeCacheArr=novelPoseCaches.Count==novelPoseDefs.Count ? novelPoseCaches.ToArray() : null;
+                                    int[] necessaryMask=new int[novel.Count];
+
+                                    for(int drop=0;drop<cfg.Count;drop++)
+                                    {
+                                        RestoreAll();
+                                        for(int m=0;m<cfg.Count;m++)
+                                        {
+                                            if(m==drop) continue;
+                                            var ef=activeEffects[cfg[m]];
+                                            SetLiveParam(ef.LiveKey,ef.TargetVal,ef.Type);
+                                        }
+                                        Settle();
+                                        bool held=true;
+                                        for(int m=0;m<cfg.Count;m++)
+                                        {
+                                            if(m==drop) continue;
+                                            var ef=activeEffects[cfg[m]];
+                                            if(!LayerFilter.AtTarget(GetCurrentVal(ef.LiveKey),ef.TargetVal)) { held=false; break; }
+                                        }
+                                        if(!held)
+                                        {
+                                            // Conservative: if removing cfg[drop] prevented others from holding, keep it marked necessary.
+                                            for(int ni=0;ni<novel.Count;ni++) necessaryMask[ni]|=(1<<drop);
+                                            continue;
+                                        }
+                                        var probeOccs=new List<Region>();
+                                        MeasureDisposableRuntimeSnapshot(clone,originals,bi,oi,scratch,novelPoseDefs,"",probeCacheArr,probeOccs,novelRenderers);
+                                        for(int ni=0;ni<novel.Count;ni++)
+                                        {
+                                            var occ=novel[ni];
+                                            string occBase=CrossingReport.BasePoseOf(occ.Pose);
+                                            bool stillClips=false;
+                                            for(int pk=0;pk<probeOccs.Count;pk++)
+                                            {
+                                                var po=probeOccs[pk];
+                                                if(!RegionsOverlap(po,occ)) continue;
+                                                if(!string.Equals(CrossingReport.BasePoseOf(po.Pose),occBase,StringComparison.Ordinal)) continue;
+                                                if(po.Visibility>=occ.Visibility && po.DepthMm>=occ.DepthMm-0.15f)
+                                                { stillClips=true; break; }
+                                            }
+                                            if(!stillClips) necessaryMask[ni]|=(1<<drop);
+                                        }
+                                    }
+
+                                    var loggedIso=new HashSet<string>(StringComparer.Ordinal);
+                                    var toRemove=new HashSet<Region>();
+                                    for(int ni=0;ni<novel.Count;ni++)
+                                    {
+                                        int mask=necessaryMask[ni];
+                                        var culprits=new List<int>();
+                                        for(int d=0;d<cfg.Count;d++) if((mask & (1<<d))!=0) culprits.Add(cfg[d]);
+                                        if(culprits.Count<=0 || culprits.Count>=cfg.Count) continue;
+
+                                        var occ=novel[ni];
+                                        string nState=string.Join(" + ",culprits.Select(idx=>activeEffects[idx].Label));
+                                        string occBase=CrossingReport.BasePoseOf(occ.Pose);
+                                        string nPose=nState+" / "+occBase;
+
+                                        Region existingDup=null;
+                                        for(int ei=0;ei<Results.Count;ei++)
+                                        {
+                                            var cand=Results[ei];
+                                            if(ReferenceEquals(cand,occ) || toRemove.Contains(cand)) continue;
+                                            if(string.Equals(cand.Pose,nPose,StringComparison.Ordinal) && RegionsOverlap(cand,occ))
+                                            { existingDup=cand; break; }
+                                        }
+                                        if(existingDup!=null)
+                                        {
+                                            if(occ.Visibility>existingDup.Visibility || (occ.Visibility==existingDup.Visibility && occ.DepthMm>existingDup.DepthMm))
+                                            {
+                                                toRemove.Add(existingDup);
+                                                occ.State=nState; occ.Pose=nPose;
+                                            }
+                                            else toRemove.Add(occ);
+                                        }
+                                        else
+                                        {
+                                            occ.State=nState;
+                                            occ.Pose=nPose;
+                                            if(!Tested.Any(t=>t.Renderer==occ.RendererIndex && string.Equals(t.Pose,nPose,StringComparison.Ordinal)))
+                                                Tested.Add((nPose,occ.RendererIndex,occ.Path,occ.Cuts!=null ? occ.Cuts.Count : 0));
+                                        }
+                                        if(loggedIso.Add(nState))
+                                            Coverage.Add($"Isolated offending toggle(s): {nState} (from {pLabel})");
+                                    }
+                                    if(toRemove.Count>0) Results.RemoveAll(r=>toRemove.Contains(r));
+                                }
+                            }
                         }
                         if(pairSwept>0) Coverage.Add($"Constrained t=2 interaction sweep: evaluated {pairSwept} packed combo(s) covering {totalPairsPlanned} interacting toggle pair(s).");
                     }
@@ -1056,12 +1192,10 @@ namespace VRChatTools.Crossings
             readonly PlayableGraph gmPg;
             readonly IDictionary gmParams;
             readonly bool useGm;
-            readonly Rig.Vrc5LayerEmulator ownEmu;
-            readonly Dictionary<string, float> fullEmuSnap;
             readonly Dictionary<string, (float Val, AnimatorControllerParameterType ParamType)> fullGmSnap =
                 new Dictionary<string, (float, AnimatorControllerParameterType)>(StringComparer.Ordinal);
 
-            internal bool IsActive => useGm || ownEmu != null;
+            internal bool IsActive => useGm;
 
             internal RuntimeParamSession(GameObject root)
             {
@@ -1126,20 +1260,17 @@ namespace VRChatTools.Crossings
                     else
                         p.GetType().GetMethod("Set", new[] { gmMod.GetType(), typeof(float), typeof(object) })?.Invoke(p, new object[] { gmMod, val, null });
                 }
-                else if (ownEmu != null) ownEmu.SetParameter(key, val);
             }
 
             void Tick()
             {
                 if (useGm && gmPg.IsValid()) { for (int t = 0; t < 4; t++) gmPg.Evaluate(.05f); }
-                else if (ownEmu != null) ownEmu.Tick(6);
             }
 
             internal void RestoreAll()
             {
                 if (!IsActive) return;
                 if (useGm) { foreach (var kv in fullGmSnap) SetParam(kv.Key, kv.Value.Val, kv.Value.ParamType); }
-                else if (ownEmu != null && fullEmuSnap != null) ownEmu.RestoreAllParameters(fullEmuSnap);
                 Tick();
             }
 
@@ -1167,7 +1298,8 @@ namespace VRChatTools.Crossings
                 if(!Parse(statePart))
                 {
                     var parts=statePart.Split(new[]{" + "},StringSplitOptions.None);
-                    if(parts.Length!=2 || !Parse(parts[0]) || !Parse(parts[1])) return false;
+                    if(parts.Length<2) return false;
+                    for(int i=0;i<parts.Length;i++) if(!Parse(parts[i])) return false;
                 }
                 foreach(var item in assignments)
                 {
@@ -1175,7 +1307,7 @@ namespace VRChatTools.Crossings
                     Tick();
                 }
                 Tick();
-                if(assignments.Count==2)
+                if(assignments.Count>=2)
                     foreach(var item in assignments)
                     {
                         var p=gmParams[item.Key];
@@ -1189,7 +1321,6 @@ namespace VRChatTools.Crossings
             {
                 try { RestoreAll(); }
                 catch (Exception ex) { Rig.Log.Warn("RuntimeParamSession restore on dispose failed: " + ex.Message); }
-                finally { ownEmu?.Dispose(); }
             }
         }
 

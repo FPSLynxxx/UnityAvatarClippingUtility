@@ -25,7 +25,9 @@
 # Generated audit reports & scratch
 AvatarClippingAuditReports/
 *.html
+!docs/index.html
 *.unitypackage
+com.lynx.*.zip
 *.log
 
 # Python / OS / IDE

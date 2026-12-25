@@ -78,19 +78,225 @@ namespace VRChatTools.Crossings
             }
         }
 
-        sealed class Item
+        internal sealed class Item
         {
             public Entry[] spots;
             public string name, hint;
         }
 
-        static readonly string[] Filters={"Likely external","Uncertain","Likely hidden","Incidental contact"};
-        static readonly string[] Explanation={
+        internal static readonly string[] Filters={"Likely External","Unsure","Likely Internal","Contact"};
+        internal static readonly string[] Explanation={
             "These spots may show through clothing. Check them in the listed poses.",
             "Transparency or limited visibility makes these spots harder to judge.",
             "Other surfaces blocked the sampled views. These spots may be hidden.",
             "These body parts may simply be touching. Check only if it looks wrong."
         };
+
+        // Clean internal UI bridge so CrossingInspector's UI Toolkit workbench drives the full 3D Scene View / Pose Gallery engine directly
+        internal Data UiData => data;
+        internal Entry[] UiSites => sites ?? Array.Empty<Entry>();
+        internal Item[] UiItems => items ?? Array.Empty<Item>();
+        internal int[] UiCounts => counts ?? new int[4];
+        internal int UiCategory => category;
+        internal int UiSelectedItem => selectedItem;
+        internal int UiSpotIndex => spot;
+        internal int UiVariantIndex => variant;
+        internal Entry[] UiVariants => variants ?? Array.Empty<Entry>();
+        internal int UiSessionStartVisible => sessionStartVisible;
+        internal string UiRescanDelta => rescanDelta;
+        internal string UiLocationMessage { get => locationMessage; set { locationMessage = value; NotifyHostChanged(); } }
+        internal string UiLastMutedRule => lastMutedRule;
+        internal bool UiShowMuted => showMuted;
+        internal System.Collections.Generic.HashSet<string> UiMutedRules => mutedRules;
+        internal float UiMinDepthMm => minDepthMm;
+        internal int UiGalleryMaxPoses => galleryMaxPoses;
+        internal int UiGalleryPage => galleryPage;
+        internal int UiGalleryTotalPages => galleryTotalPages;
+        internal int UiPoseGalleryCount => poseGallery.Count;
+        internal int UiGalleryGroupFilter => galleryGroupFilter;
+        internal string UiGalleryGarmentFilter => galleryGarmentFilter;
+        internal bool UiGalleryOnlyWithClips => galleryOnlyWithClips;
+        internal bool UiGalleryShowLabels => galleryShowLabels;
+        internal bool UiHighContrastPreview => highContrastPreview;
+        internal bool UiXRayPreview => xrayPreview;
+        internal bool UiSceneHighlight => sceneHighlight;
+        internal bool UiHasSinglePosePreview => posePreviewHolder != null;
+        internal System.Collections.Generic.IReadOnlyList<string> UiGalleryDedupedPoses => galleryDedupedPoses;
+        internal bool UiIsLinkedLive => owner && current != null && owner.Owns(current);
+        internal CrossingScan UiLiveScan => current;
+        internal CrossingInspector UiOwner => owner;
+
+        internal void UiSetCategory(int cat) { SetCategory(cat); if (poseGallery.Count > 0) SpawnPoseGallery(frameCamera: false); NotifyHostChanged(); }
+        internal void UiPick(int itemIdx, int spotIdx) { Pick(itemIdx, spotIdx); NotifyHostChanged(); }
+        internal void UiSelectVariant(int vi)
+        {
+            if (variants == null || vi < 0 || vi >= variants.Length) return;
+            variant = vi;
+            locationMessage = null;
+            FocusSpotInPose(variants[variant]);
+            SceneView.RepaintAll();
+            NotifyHostChanged();
+        }
+        internal void UiSpawnGallery(bool frameCamera) { SpawnPoseGallery(frameCamera); NotifyHostChanged(); }
+        internal void UiFocusGallery() { FocusPoseGallery(); }
+        internal void UiClearGallery() { ClearPosePreview(); NotifyHostChanged(); }
+        internal void UiClearSinglePreview() { ClearSinglePosePreview(); NotifyHostChanged(); }
+        internal void UiFocusSpotInPose(Entry row) { FocusSpotInPose(row); NotifyHostChanged(); }
+        internal void UiSetGalleryPage(int nextPage) { galleryPage = nextPage; SpawnPoseGallery(frameCamera: false); NotifyHostChanged(); }
+        internal void UiSetGalleryGarment(string path) { galleryGarmentFilter = path; galleryPage = 0; if (poseGallery.Count > 0) SpawnPoseGallery(frameCamera: false); NotifyHostChanged(); }
+        internal void UiSetGalleryGroup(int grp) { galleryGroupFilter = grp; galleryPage = 0; if (poseGallery.Count > 0) SpawnPoseGallery(frameCamera: false); NotifyHostChanged(); }
+        internal void UiSetGalleryOnlyWithClips(bool v) { galleryOnlyWithClips = v; SaveReviewPrefs(); if (poseGallery.Count > 0) SpawnPoseGallery(frameCamera: false); NotifyHostChanged(); }
+        internal void UiSetGalleryShowLabels(bool v) { galleryShowLabels = v; SaveReviewPrefs(); SceneView.RepaintAll(); NotifyHostChanged(); }
+        internal void UiSetShaderMode(int mode) { highContrastPreview = mode == 1; xrayPreview = mode == 2; SaveReviewPrefs(); ApplyHighContrastToPreviews(); NotifyHostChanged(); }
+        internal void UiSetSceneHighlight(bool v) { sceneHighlight = v; SaveReviewPrefs(); SceneView.RepaintAll(); NotifyHostChanged(); }
+        internal void UiSetMinDepth(float mm) { minDepthMm = Mathf.Clamp(mm, 0f, 3f); RefreshDepthFilter(); NotifyHostChanged(); }
+        internal void UiSetGalleryMaxPoses(int max) { galleryMaxPoses = Mathf.Clamp(max, 4, 24); galleryPage = 0; SaveReviewPrefs(); if (poseGallery.Count > 0) SpawnPoseGallery(frameCamera: false); NotifyHostChanged(); }
+        internal void UiSetShowMuted(bool v) { showMuted = v; RefreshDepthFilter(); NotifyHostChanged(); }
+        internal void UiClearMuted() { mutedRules.Clear(); lastMutedRule = null; showMuted = false; SaveMutedRules(); RefreshDepthFilter(); NotifyHostChanged(); }
+        internal void UiRemoveMutedRule(string rule)
+        {
+            mutedRules.Remove(rule);
+            if (lastMutedRule == rule) lastMutedRule = null;
+            if (mutedRules.Count == 0) showMuted = false;
+            SaveMutedRules();
+            RefreshDepthFilter();
+            NotifyHostChanged();
+        }
+        internal void UiMuteAndAdvance(string rule, string desc) { MuteRuleAndAdvance(rule, desc); NotifyHostChanged(); }
+        internal void UiUndoMute() { UndoLastMute(); NotifyHostChanged(); }
+        internal void UiUnmuteRow(Entry row)
+        {
+            RemoveMatchingRules(row, mutedRules);
+            if (mutedRules.Count == 0) showMuted = false;
+            SaveMutedRules();
+            int prevItem = selectedItem, prevSpot = spot;
+            RefreshDepthFilter();
+            if (showMuted && items != null && items.Length > 0)
+            {
+                int ni = Mathf.Clamp(prevItem, 0, items.Length - 1);
+                int ns = Mathf.Clamp(prevSpot, 0, items[ni].spots.Length - 1);
+                Pick(ni, ns);
+            }
+            locationMessage = $"Unmuted {ItemName(row)} ({Friendly(row.bone, true)}).";
+            NotifyHostChanged();
+        }
+        internal void UiSelectGarmentOrBone(Entry row, bool bone) => SelectGarmentAndBone(row, bone);
+        internal void UiLocate(Entry row) { Locate(row); NotifyHostChanged(); }
+        internal void UiExportHtml() { ExportHtmlWithPreviews(); NotifyHostChanged(); }
+        internal void UiOpenReportsFolder() => OpenReportsFolder();
+        internal string UiCopyFilteredReport()
+        {
+            var currentSites = new System.Collections.Generic.HashSet<int>(UiItems.SelectMany(it => it.spots).Select(r => r.site));
+            string txt = TextReport(data, r => currentSites.Contains(r.site) && Category(r) == category && PassesDepth(r));
+            EditorGUIUtility.systemCopyBuffer = txt;
+            NotifyToast("Copied filtered report");
+            return txt;
+        }
+        internal bool UiJumpToSite(int siteId)
+        {
+            if (data == null || data.rows == null) return false;
+            var best = data.rows.Where(r => r.site == siteId).OrderByDescending(r => r.visibility).ThenByDescending(r => r.depth).FirstOrDefault();
+            if (best == null) return false;
+            int cat = Category(best);
+            if (cat != category) SetCategory(cat);
+            bool ok = JumpToEntry(best);
+            if (ok) FocusSpotInPose(best);
+            NotifyHostChanged();
+            return ok;
+        }
+        internal int UiCategoryOf(Entry e) => Category(e);
+        internal bool UiPassesDepth(Entry e) => PassesDepth(e);
+        internal bool UiIsMuted(Entry e) => IsMuted(e);
+        internal string UiItemName(Entry e) => ItemName(e);
+        internal string UiFormatRule(string rule) => FormatRuleLabel(rule);
+        internal Entry[] UiMatchingPoses(int siteId) => MatchingPoses(siteId);
+        internal static string UiDepth(float d) => Depth(d);
+        internal static int UiClassifyPoseGroup(string pose) => (int)ClassifyPoseGroup(pose);
+        internal static string[] UiPoseGroupNames => PoseGroupNames;
+        internal bool UiHandleShortcut(KeyCode key)
+        {
+            if (data == null) return false;
+            if (key == KeyCode.H)
+            {
+                highContrastPreview = !highContrastPreview;
+                if (highContrastPreview) xrayPreview = false;
+                SaveReviewPrefs();
+                ApplyHighContrastToPreviews();
+                NotifyToast(highContrastPreview ? "High-contrast preview ON" : "Real materials preview");
+                NotifyHostChanged();
+                return true;
+            }
+            if (selectedItem < 0)
+            {
+                if (key == KeyCode.G)
+                {
+                    if (poseGallery.Count == 0) { galleryPage = 0; SpawnPoseGallery(frameCamera: true); }
+                    else FocusPoseGallery();
+                    NotifyHostChanged();
+                    return true;
+                }
+                if (key == KeyCode.Return || key == KeyCode.KeypadEnter)
+                {
+                    if (items != null && items.Length > 0) { Pick(0, 0); NotifyHostChanged(); return true; }
+                }
+                if (poseGallery.Count > 0 && galleryTotalPages > 1)
+                {
+                    if (key == KeyCode.LeftArrow) { galleryPage--; SpawnPoseGallery(frameCamera: false); NotifyHostChanged(); return true; }
+                    if (key == KeyCode.RightArrow) { galleryPage++; SpawnPoseGallery(frameCamera: false); NotifyHostChanged(); return true; }
+                }
+                return false;
+            }
+            if (items == null || selectedItem >= items.Length) return false;
+            var item = items[selectedItem];
+            if (key == KeyCode.Escape || key == KeyCode.Backspace) { Pick(-1, 0); NotifyHostChanged(); return true; }
+            if (key == KeyCode.LeftArrow)
+            {
+                if (spot > 0) Pick(selectedItem, spot - 1);
+                else if (selectedItem > 0) Pick(selectedItem - 1, items[selectedItem - 1].spots.Length - 1);
+                NotifyHostChanged();
+                return true;
+            }
+            if (key == KeyCode.RightArrow)
+            {
+                if (spot + 1 < item.spots.Length) Pick(selectedItem, spot + 1);
+                else if (selectedItem + 1 < items.Length) Pick(selectedItem + 1, 0);
+                else Pick(-1, 0);
+                NotifyHostChanged();
+                return true;
+            }
+            if (variants != null && variants.Length > 0 && variant >= 0 && variant < variants.Length)
+            {
+                if (key == KeyCode.UpArrow && variants.Length > 1)
+                {
+                    variant = (variant - 1 + variants.Length) % variants.Length;
+                    FocusSpotInPose(variants[variant]);
+                    SceneView.RepaintAll();
+                    NotifyHostChanged();
+                    return true;
+                }
+                if (key == KeyCode.DownArrow && variants.Length > 1)
+                {
+                    variant = (variant + 1) % variants.Length;
+                    FocusSpotInPose(variants[variant]);
+                    SceneView.RepaintAll();
+                    NotifyHostChanged();
+                    return true;
+                }
+                if (key == KeyCode.F)
+                {
+                    FocusSpotInPose(variants[variant]);
+                    SceneView.RepaintAll();
+                    return true;
+                }
+                if (key == KeyCode.I)
+                {
+                    var cur = variants[variant];
+                    if (!IsMuted(cur)) { MuteRuleAndAdvance(SpotRule(cur), $"this spot on {ItemName(cur)} ({Friendly(cur.bone, true)})"); NotifyHostChanged(); }
+                    return true;
+                }
+            }
+            return false;
+        }
         bool details;
         bool sceneHighlight=true;
         int category, selectedItem=-1, spot, variant;
@@ -728,7 +934,9 @@ namespace VRChatTools.Crossings
                         .ThenByDescending(e => e.seam)
                         .ToArray();
                     var bonesHint=string.Join(" · ",spotsArr.Select(x=>Friendly(x.bone,true)).Distinct().Take(3));
-                    var toggleNames=spotsArr.Select(x=>ExtractToggleCause(x.pose)).Where(t=>t!=null).Distinct().Take(2).ToArray();
+                    var toggleNames=spotsArr.Select(x=>AttributeToggleCause(data,x))
+                        .Where(a=>a.HasToggle && !a.IsDefaultAlso && !string.IsNullOrEmpty(a.ShortLabel))
+                        .Select(a=>a.ShortLabel).Distinct().Take(2).ToArray();
                     string hint=toggleNames.Length>0 ? $"{bonesHint}   ·   Toggle: {string.Join(", ",toggleNames)}" : bonesHint;
                     return new Item {name=ItemName(spotsArr[0]),spots=spotsArr,hint=hint};
                 })
@@ -864,7 +1072,8 @@ namespace VRChatTools.Crossings
 
         Entry[] MatchingPoses(int id) => data.rows
             .Where(x=>x.site==id && Category(x)==category && PassesDepth(x))
-            .OrderByDescending(x=>x.visibility).ThenByDescending(x=>x.depth).ThenByDescending(x=>x.seam).ToArray();
+            .OrderByDescending(x=>x.visibility).ThenByDescending(x=>DepthBucket(x.depth))
+            .ThenBy(x=>ToggleTermCount(x.pose)).ThenByDescending(x=>x.depth).ThenByDescending(x=>x.seam).ToArray();
 
         void SpawnPosePreview(Entry row,bool frameCamera=true)
         {
@@ -974,7 +1183,7 @@ namespace VRChatTools.Crossings
                     if(vi<0) vi=Array.FindIndex(variants,v=>v.pose==target.pose);
                     variant=Math.Max(0,vi);
                     SelectGarmentAndBone(target,selectBone:false);
-                    Repaint();
+                    NotifyHostChanged();
                     SceneView.RepaintAll();
                     return true;
                 }
@@ -1995,8 +2204,8 @@ select_spot()";
 
         static string PlainSeverity(float depthMm) =>
             depthMm>=2.0f ? $"Major ({depthMm:F1} mm)"
-            : (depthMm>=.5f ? $"Visible ({depthMm:F1} mm)"
-            : (depthMm>0f ? $"Shallow ({depthMm:F2} mm)" : "Surface crossing"));
+            : (depthMm>=.5f ? $"Medium ({depthMm:F1} mm)"
+            : (depthMm>0f ? $"Small ({depthMm:F2} mm)" : "Grazing"));
 
         void Home()
         {
@@ -2272,9 +2481,10 @@ select_spot()";
             GUILayout.Space(8);
             reviewScroll=EditorGUILayout.BeginScrollView(reviewScroll);
             Label(Line(37),Friendly(row.bone,true),24,Ink,true);
-            string visBadge=row.visibility==(int)CrossingIndex.Exposure.ConfirmedVisible ? "✓ Confirmed visible (rendered)"
-                : row.visibility==(int)CrossingIndex.Exposure.Open ? "Likely visible"
-                : row.visibility==(int)CrossingIndex.Exposure.Uncertain ? "Uncertain" : "Internal";
+            string visBadge=row.contact ? "Contact"
+                : row.visibility==(int)CrossingIndex.Exposure.ConfirmedVisible ? "Confirmed External"
+                : row.visibility==(int)CrossingIndex.Exposure.Open ? "Likely External"
+                : row.visibility==(int)CrossingIndex.Exposure.Uncertain ? "Unsure" : "Likely Internal";
             Label(Line(20),$"{visBadge}   ·   {PlainSeverity(row.depth)}   ·   {row.seam:F1} mm seam ({row.segments} segs)",12,SeverityColor(row.depth),true);
             if(!string.IsNullOrEmpty(row.submeshAttr))
                 Label(Line(18),"Source attribution:  "+row.submeshAttr,11,Accent,false);
@@ -2289,12 +2499,11 @@ select_spot()";
                 else if(row.posePersistence > 0f && row.posePersistence <= 0.35f) tags.Add("Pose-specific");
                 if(tags.Count > 0) Label(Line(18), string.Join("   ·   ", tags), 11, Muted, false);
             }
-            string activeToggle=ExtractToggleCause(row.pose);
+            var toggleAttr=AttributeToggleCause(data,row);
 
-            if(activeToggle!=null)
+            if(toggleAttr.HasToggle)
             {
-                string togMsg=$"Observed with:  {activeToggle}";
-                Label(Line(20),togMsg,12,new Color(1f,.78f,.28f),true);
+                Label(Line(20),toggleAttr.Headline,12,toggleAttr.IsDefaultAlso ? Muted : new Color(1f,.78f,.28f),true);
             }
             if(row.bodyFoldSelfContact)
                 Label(Line(20),"Body fold self-contact — body self-intersects in this deep bend (prefer alpha mask over pushing garment).",11,new Color(1f,.72f,.32f),true);

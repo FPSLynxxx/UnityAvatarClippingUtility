@@ -7,77 +7,26 @@ namespace VRChatTools.Crossings
 {
     public sealed partial class CrossingInspector
     {
-        [SerializeField] bool extendedPlay=true, sweepPlayStates=true, sweepAllMenuStates=true;
-        [SerializeField] int settleFrames=60;
+        [SerializeField] bool extendedPlay = true, sweepPlayStates = true, sweepAllMenuStates = true;
+        [SerializeField] int settleFrames = 60;
         [SerializeField] bool queued, waitingForPlay, explicitLayer, apiQueuedOverride, apiSuppressSceneFocus;
         [SerializeField] string requestedAvatar, requestedScene, lastPlayTestError;
         [SerializeField] double enterRequestedAt;
         double deadline;
-        int firstFrame=-1;
-
-        void DrawPlayTest()
-        {
-            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
-            EditorGUILayout.LabelField(new GUIContent("Automated Play Mode test (Recommended)",
-                "Evaluates your real post-build VRCFury / Modular Avatar / d4rkAvatarOptimizer avatar in Play Mode without mutating any project assets."), EditorStyles.boldLabel);
-            if(queued)
-            {
-                GUILayout.Label(!EditorApplication.isPlaying ? "Entering Play Mode…" :
-                    firstFrame<0 ? "Waiting for the selected avatar…" :
-                    $"Settling runtime frame   {Math.Min(settleFrames,Time.frameCount-firstFrame)} / {settleFrames}");
-                if(GUILayout.Button("Cancel queued test")) CancelTest("Canceled. Play Mode is controlled separately.");
-            }
-            else
-            {
-                EditorGUI.BeginChangeCheck();
-                extendedPlay=EditorGUILayout.ToggleLeft(new GUIContent("Extended poses (up to 20 VRChat poses instead of 8)",
-                    "Tests prone, sitting, kneeling, crouching, high kicks, and arm reaches using VRChat SDK ProxyAnim clips (falls back to built-in poses if SDK demo clips aren't installed)."), extendedPlay);
-                sweepPlayStates=EditorGUILayout.ToggleLeft(new GUIContent("Auto-sweep menu outfits & sliders (nondestructive)",
-                    "Automatically toggles Expression Menu outfits and radial sliders via GestureManager or native 5-layer emulator, respects mutual exclusions, and restores every parameter when finished."), sweepPlayStates);
-                if(sweepPlayStates)
-                {
-                    EditorGUI.indentLevel++;
-                    sweepAllMenuStates=EditorGUILayout.ToggleLeft(new GUIContent("Sweep all allowable menu toggles & radials",
-                        "Tests every discovered non-cosmetic Expression Menu toggle and radial slider (up to 200 states). Uncheck to set a lower cap for faster scans on huge menus."), sweepAllMenuStates);
-                    options.ForceMenuTrials=EditorGUILayout.ToggleLeft(new GUIContent("Test cosmetic and duplicate states too",
-                        "Bypass cosmetic and equivalent-state skips. Budget and conflict checks still apply."),options.ForceMenuTrials);
-                    if(!sweepAllMenuStates)
-                        budget=EditorGUILayout.IntSlider(new GUIContent("Max menu states",
-                            "Maximum number of menu toggle/radial states to sweep (radial blendshape sliders are prioritized first)."), budget, 1, 64);
-                    EditorGUI.indentLevel--;
-                }
-                settleFrames=EditorGUILayout.IntSlider(new GUIContent("Wait frames",
-                    "Frames to wait after entering Play Mode so VRCFury / Modular Avatar / GestureManager finish initializing before scanning (default 60)."), settleFrames, 1, 120);
-                if(EditorGUI.EndChangeCheck()) SaveInspectorPrefs();
-                EditorGUILayout.LabelField("Poses run on a temporary zero-script copy. Menu/slider sweeps drive the live Animator/GestureManager, respect mutual exclusions, and restore all parameters when done.",EditorStyles.wordWrappedMiniLabel);
-                using(new EditorGUI.DisabledScope(!root || !body || !body.sharedMesh || !body.sharedMesh.isReadable || EditorApplication.isCompiling ||
-                    (!EditorApplication.isPlaying && EditorApplication.isPlayingOrWillChangePlaymode)))
-                {
-                    var prevBg = GUI.backgroundColor;
-                    GUI.backgroundColor = new Color(0.24f, 0.78f, 0.72f);
-                    bool clicked = GUILayout.Button(new GUIContent(
-                        EditorApplication.isPlaying ? "Run Play Mode poses" : "Enter Play Mode & run poses",
-                        "Enters Play Mode if needed, runs the nondestructive pose & menu scan, switches from Game View to Scene View, and opens Clipping Review."), GUILayout.Height(34));
-                    GUI.backgroundColor = prevBg;
-                    if (clicked) QueueTest();
-                }
-                EditorGUILayout.HelpBox(
-                    "Multi-run & caching notes:\n" +
-                    "• First Play Mode run warms Unity's shader/NDMF/optimizer caches and builds BVHs; subsequent Rescans reuse unchanged geometry automatically (increase Wait frames if your first run settles before shaders/optimizers finish).\n" +
-                    "• 2-way toggle combos are auto-swept; to test a specific 3+ stacked outfit combo, or menus exceeding the state budget, enable that outfit and re-run.\n" +
-                    "• Before/after diffing requires saving a baseline on Run 1, then clicking Rescan after edits.",
-                    MessageType.None);
-            }
-            EditorGUILayout.EndVertical();
-        }
+        int firstFrame = -1;
 
         internal bool IsPlayTestQueued => queued;
         internal string LastPlayTestError => lastPlayTestError;
         internal bool LastPlayTestFailed => !queued && !string.IsNullOrEmpty(lastPlayTestError);
+        internal float PlayTestProgress => !queued ? 0f
+            : (!EditorApplication.isPlaying ? 0.15f
+            : (firstFrame < 0 ? 0.30f
+            : 0.30f + 0.70f * Mathf.Clamp01((float)(Time.frameCount - firstFrame) / Math.Max(1, settleFrames))));
+
         internal string PlayTestStatusText => !queued ? (string.IsNullOrEmpty(lastPlayTestError) ? "Idle" : lastPlayTestError)
-            : (!EditorApplication.isPlaying ? "Entering Play Mode"
-            : (firstFrame < 0 ? "Waiting for avatar"
-            : $"Settling frame {Math.Min(settleFrames, Time.frameCount - firstFrame)}/{settleFrames}"));
+            : (!EditorApplication.isPlaying ? "Entering Play Mode..."
+            : (firstFrame < 0 ? "Waiting for selected avatar..."
+            : $"Settling runtime frame {Math.Min(settleFrames, Time.frameCount - firstFrame)} / {settleFrames}"));
 
         internal bool QueueApiPlayTest(GameObject targetAvatar, bool extended, bool sweepMenu, int maxMenuStates, int waitFrames, out string error, bool focusScene = false)
         {
@@ -124,63 +73,65 @@ namespace VRChatTools.Crossings
 
         bool QueueTest()
         {
-            if(!root || !body || !body.transform.IsChildOf(root.transform) || !root.scene.IsValid())
-            { message="Choose a scene avatar and its reference renderer first."; return false; }
-            requestedAvatar=root.name;
-            requestedScene=root.scene.path;
-            explicitLayer=!merged && layer;
-            queued=true;
-            waitingForPlay=!EditorApplication.isPlaying;
-            firstFrame=-1;
-            enterRequestedAt=EditorApplication.timeSinceStartup;
-            deadline=enterRequestedAt+90;
-            message=null;
-            lastPlayTestError=null;
-            if(waitingForPlay) EditorApplication.EnterPlaymode();
+            if (!root || !body || !body.transform.IsChildOf(root.transform) || !root.scene.IsValid())
+            { message = "Choose a scene avatar and its Body mesh first."; RebuildUi(); return false; }
+            requestedAvatar = root.name;
+            requestedScene = root.scene.path;
+            explicitLayer = !merged && layer;
+            queued = true;
+            waitingForPlay = !EditorApplication.isPlaying;
+            firstFrame = -1;
+            enterRequestedAt = EditorApplication.timeSinceStartup;
+            deadline = enterRequestedAt + 90;
+            message = null;
+            lastPlayTestError = null;
+            RebuildUi();
+            if (waitingForPlay) EditorApplication.EnterPlaymode();
             return true;
         }
 
         void CancelTest(string reason)
         {
-            queued=waitingForPlay=apiQueuedOverride=apiSuppressSceneFocus=false;
-            firstFrame=-1;
-            message=reason;
-            if(!string.IsNullOrEmpty(reason)) lastPlayTestError=reason;
-            Repaint();
+            queued = waitingForPlay = apiQueuedOverride = apiSuppressSceneFocus = false;
+            firstFrame = -1;
+            message = reason;
+            if (!string.IsNullOrEmpty(reason)) lastPlayTestError = reason;
+            RebuildUi();
         }
 
         void PollTest()
         {
-            if(!queued) return;
-            if(EditorApplication.timeSinceStartup>deadline)
+            if (!queued) return;
+            if (EditorApplication.timeSinceStartup > deadline)
             { CancelTest("Timed out waiting for the selected avatar. Check Play Mode, pause state and renderer selection."); return; }
-            if(waitingForPlay && !EditorApplication.isPlaying && !EditorApplication.isPlayingOrWillChangePlaymode &&
-                !EditorApplication.isCompiling && EditorApplication.timeSinceStartup>enterRequestedAt+1.5)
+            if (waitingForPlay && !EditorApplication.isPlaying && !EditorApplication.isPlayingOrWillChangePlaymode &&
+                !EditorApplication.isCompiling && EditorApplication.timeSinceStartup > enterRequestedAt + 1.5)
             { CancelTest("Entering Play Mode was canceled or blocked (check Console for compile errors)."); return; }
-            if(!EditorApplication.isPlaying || EditorApplication.isCompiling || waitingForPlay) return;
-            if(!root || root.name!=requestedAvatar || root.scene.path!=requestedScene ||
+            if (!EditorApplication.isPlaying || EditorApplication.isCompiling || waitingForPlay)
+            { UpdatePlayStatusUi(); return; }
+            if (!root || root.name != requestedAvatar || root.scene.path != requestedScene ||
                 !root.activeInHierarchy || !body || !body.transform.IsChildOf(root.transform) ||
                 !body.enabled || !body.gameObject.activeInHierarchy || !body.sharedMesh ||
                 (explicitLayer && (!layer || !layer.transform.IsChildOf(root.transform))))
             {
-                firstFrame=-1;
-                message="Waiting for the same avatar and renderers. If a build tool replaced them, cancel and select the runtime version.";
-                Repaint();
+                firstFrame = -1;
+                message = "Waiting for the same avatar and renderers. If a build tool replaced them, cancel and select the runtime version.";
+                UpdatePlayStatusUi();
                 return;
             }
-            if(firstFrame<0) firstFrame=Time.frameCount;
-            Repaint();
-            if(Time.frameCount-firstFrame<settleFrames || EditorApplication.isPaused) return;
+            if (firstFrame < 0) firstFrame = Time.frameCount;
+            UpdatePlayStatusUi();
+            if (Time.frameCount - firstFrame < settleFrames || EditorApplication.isPaused) return;
             bool suppressFocus = apiSuppressSceneFocus;
-            queued=false;
-            apiQueuedOverride=false;
-            suite=extendedPlay ? CrossingScan.Suite.Extended : CrossingScan.Suite.Core;
+            queued = false;
+            apiQueuedOverride = false;
+            suite = extendedPlay ? CrossingScan.Suite.Extended : CrossingScan.Suite.Core;
             CrossingRigSupport.Log.Trace($"Play Mode settled ({settleFrames} frames). Running {suite} scan (sweep={sweepPlayStates}).");
             Run();
-            apiSuppressSceneFocus=false;
+            apiSuppressSceneFocus = false;
             // Unity auto-switches to Game View on Play Mode entry; bring Scene View back to front
             // so Pose Gallery, clipping rings, and exterior camera framing are immediately visible.
-            if(!suppressFocus)
+            if (!suppressFocus)
             {
                 EditorApplication.delayCall += () =>
                 {
@@ -189,21 +140,24 @@ namespace VRChatTools.Crossings
                     SceneView.RepaintAll();
                 };
             }
-            Repaint();
+            RebuildUi();
         }
 
-        internal bool Owns(CrossingScan value) => scan==value && root && body;
+        internal bool Owns(CrossingScan value) => scan == value && root && body;
 
         internal void Inspect(CrossingScan.Region region)
         {
-            if(!region.OpenRay) externalOnly=false;
-            if(region.Contact) showContacts=true;
-            search="";
+            if (region == null) return;
+            if (!region.OpenRay) externalOnly = false;
+            if (region.Contact) showContacts = true;
+            search = "";
             Select(region);
-            listScroll.y=Math.Max(0,Array.FindIndex(VisibleRows(),r=>r.Occurrences==region.Occurrences)-1)*23;
+            activeWorkbenchTab = 2; // Details tab (shows live 3D patch preview)
+            detailsSubTab = 1;      // Sites sub-tab
+            detailsSelectedSite = scan != null ? scan.Results.FindIndex(r => r.Occurrences == region.Occurrences) + 1 : 0;
             Focus();
             Frame();
-            Repaint();
+            RebuildUi();
         }
     }
 }

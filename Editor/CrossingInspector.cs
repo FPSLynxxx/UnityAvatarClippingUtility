@@ -1,9 +1,13 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using UnityEditor;
+using UnityEditor.UIElements;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.UIElements;
+using UI = VRChatTools.Crossings.CrossingUiKit;
 
 namespace VRChatTools.Crossings
 {
@@ -11,41 +15,115 @@ namespace VRChatTools.Crossings
     {
         [SerializeField] GameObject root;
         [SerializeField] SkinnedMeshRenderer body, layer;
-        [SerializeField] CrossingScan.Suite suite;
+        [SerializeField] CrossingScan.Suite suite = CrossingScan.Suite.Core;
         [SerializeField] bool filtered = true, overlay = true, showBody = true, showLayer = true;
         [SerializeField] bool skipAnatomy = true;
         [SerializeField] bool checkNearMiss = false;
         [SerializeField] float nearMissMm = 0.05f;
         [SerializeField] bool includeRigidProps = true;
         [SerializeField] bool physBoneGravity = false;
-        [SerializeField] System.Collections.Generic.List<SkinnedMeshRenderer> excluded = new System.Collections.Generic.List<SkinnedMeshRenderer>();
-        [SerializeField] System.Collections.Generic.List<SkinnedMeshRenderer> extraBodies = new System.Collections.Generic.List<SkinnedMeshRenderer>();
-        [SerializeField] System.Collections.Generic.List<int> excludedRefSlots = new System.Collections.Generic.List<int>();
-        bool editLayers, editRefSlots, editExtraBodies, advanced, showContacts, sampleMenu, showBuild;
+        [SerializeField] List<SkinnedMeshRenderer> excluded = new List<SkinnedMeshRenderer>();
+        [SerializeField] List<SkinnedMeshRenderer> extraBodies = new List<SkinnedMeshRenderer>();
+        [SerializeField] List<int> excludedRefSlots = new List<int>();
         [SerializeField] bool merged;
-        [SerializeField] bool externalOnly=true, includeUncertain=false;
-        [SerializeField] int referenceSlot, layerSlot=1;
-        [SerializeField] int shape=-1, budget=24;
+        [SerializeField] bool externalOnly = true, includeUncertain = false;
+        [SerializeField] int referenceSlot, layerSlot = 1;
+        [SerializeField] int shape = -1, budget = 24;
+        [SerializeField] int activeWorkbenchTab = 0; // 0 = Setup & Scan, 1 = Review, 2 = Details
+        [SerializeField] int activePreset = 0;       // 0 = Recommended, 1 = Quick Edit, 2 = Strict Pre-Upload
+        [SerializeField] bool editOptions = false;
+        [SerializeField] bool editRefSlots = false;
+        [SerializeField] bool editExtraBodies = false;
+        [SerializeField] bool editLayers = false;
+        [SerializeField] bool showTips = false;
+        [SerializeField] bool showContacts = false;
+        [SerializeField] bool sampleMenu = false;
+
         readonly CrossingScan.Options options = new CrossingScan.Options();
         string delta, recheck;
-        int viewMode;
         CrossingScan scan;
         CrossingScan.Region selected;
         string message, search = "";
-        Vector2 scroll, listScroll, orbit;
+        Vector2 orbit;
         float zoom = 1;
-        bool coverage;
-        static readonly Color Skin = new Color(.21f,.81f,1f);
-        static readonly Color Cloth = new Color(1f,.45f,.64f);
-        static readonly Color Seam = new Color(1f,.84f,.24f);
+        static readonly Color Skin = new Color(.21f, .81f, 1f);
+        static readonly Color Cloth = new Color(1f, .45f, .64f);
+        static readonly Color Seam = new Color(1f, .84f, .24f);
 
-        const string GuideDismissedPrefKey = "VRChatTools.Crossings.GuideDismissed.v1";
         const string PrefPrefix = "VRChatTools.Crossings.Insp.v2.";
-        bool showGuide;
         double lastSceneCheckTime;
         int cachedActiveAvatars;
 
+        // Unified headless review/Pose Gallery controller + UI Toolkit containers
+        CrossingReport reviewHost;
+        VisualElement uiRoot, headerSlot, navSlot, bodySlot;
+        UI.TooltipHost tooltipHost;
+        Label playStatusLabel;
+        VisualElement playStatusBarFill;
+        bool uiRebuildQueued;
+
         internal GameObject SelectedAvatar => root;
+
+        [MenuItem("Tools/Avatar Clipping Utility/Clipping Check", false, 10)]
+        public static void Open()
+        {
+            var w = GetWindow<CrossingInspector>("Avatar Clipping Utility");
+            w.activeWorkbenchTab = 0;
+            w.ShowTab();
+            w.Focus();
+            w.RebuildUi();
+        }
+
+        internal static void OpenReviewTab()
+        {
+            var w = GetWindow<CrossingInspector>("Avatar Clipping Utility");
+            w.EnsureReviewHost();
+            w.reviewHost.LoadHeadless(CrossingReport.CurrentData);
+            w.activeWorkbenchTab = 1;
+            w.ShowTab();
+            w.Focus();
+            w.RebuildUi();
+        }
+
+        internal static void OnReportPublished(CrossingReport.Data snapshot, bool open)
+        {
+            foreach (var w in Resources.FindObjectsOfTypeAll<CrossingInspector>())
+            {
+                if (!w) continue;
+                w.EnsureReviewHost();
+                w.reviewHost.LoadHeadless(snapshot);
+                if (open) w.activeWorkbenchTab = 1;
+                w.RebuildUi();
+            }
+            if (open)
+            {
+                EditorApplication.delayCall += () =>
+                {
+                    var w = GetWindow<CrossingInspector>("Avatar Clipping Utility");
+                    w.EnsureReviewHost();
+                    w.reviewHost.LoadHeadless(snapshot);
+                    w.activeWorkbenchTab = 1;
+                    w.ShowTab();
+                    w.Focus();
+                    w.RebuildUi();
+                };
+            }
+        }
+
+        void EnsureReviewHost()
+        {
+            if (reviewHost) return;
+            reviewHost = CreateInstance<CrossingReport>();
+            reviewHost.hideFlags = HideFlags.HideAndDontSave;
+            reviewHost.InitHeadless(
+                toast => ShowNotification(new GUIContent(toast)),
+                () => {
+                    // If user clicked a 3D ring in Scene View, bring Review tab forward immediately
+                    if (reviewHost && reviewHost.UiSelectedItem >= 0 && activeWorkbenchTab == 0)
+                        activeWorkbenchTab = 1;
+                    ScheduleUiRebuild();
+                });
+        }
 
         void LoadInspectorPrefs()
         {
@@ -147,38 +225,34 @@ namespace VRChatTools.Crossings
             EditorPrefs.SetString(AvatarPrefKey("ExtraBodies"), string.Join("\n", ebPaths));
         }
 
-        [SerializeField] bool editOptions = false;
-
-        [MenuItem("Tools/Avatar Clipping Utility/Clipping Check", false, 10)]
-        public static void Open() => GetWindow<CrossingInspector>("Clipping Check");
-
         void OnEnable()
         {
-            minSize = new Vector2(420,480);
-            titleContent = new GUIContent("Clipping Check");
-            showGuide = !EditorPrefs.GetBool(GuideDismissedPrefKey, false);
+            minSize = new Vector2(430, 480);
+            titleContent = new GUIContent("Avatar Clipping Utility");
             if (!queued || !apiQueuedOverride) LoadInspectorPrefs();
-            if(!queued && !root && !EditorApplication.isCompiling)
+            if (!queued && !root && !EditorApplication.isCompiling)
             {
-                var avatars=UnityEngine.Object.FindObjectsOfType<VRC.SDK3.Avatars.Components.VRCAvatarDescriptor>();
-                if(avatars.Length==1)
+                var avatars = UnityEngine.Object.FindObjectsOfType<VRC.SDK3.Avatars.Components.VRCAvatarDescriptor>();
+                if (avatars.Length == 1)
                 {
-                    root=avatars[0].gameObject;
-                    body=CrossingRigSupport.FindBaseBodyRenderer(root);
+                    root = avatars[0].gameObject;
+                    body = CrossingRigSupport.FindBaseBodyRenderer(root);
                     LoadAvatarPrefs();
                 }
             }
-            else if(root) LoadAvatarPrefs();
-            if(EditorApplication.isPlaying) waitingForPlay=false;
-            if(queued)
+            else if (root) LoadAvatarPrefs();
+            if (EditorApplication.isPlaying) waitingForPlay = false;
+            if (queued)
             {
-                enterRequestedAt=EditorApplication.timeSinceStartup;
-                deadline=enterRequestedAt+90;
-                firstFrame=-1;
+                enterRequestedAt = EditorApplication.timeSinceStartup;
+                deadline = enterRequestedAt + 90;
+                firstFrame = -1;
             }
+            EnsureReviewHost();
             EditorApplication.update += PollTest;
             SceneView.duringSceneGui += DrawScene;
             EditorApplication.playModeStateChanged += ModeChange;
+            ScheduleUiRebuild();
         }
 
         void OnDisable()
@@ -187,6 +261,12 @@ namespace VRChatTools.Crossings
             CrossingReport.Detach(this);
             SceneView.duringSceneGui -= DrawScene;
             EditorApplication.playModeStateChanged -= ModeChange;
+            if (reviewHost)
+            {
+                reviewHost.CleanupHeadless();
+                DestroyImmediate(reviewHost);
+                reviewHost = null;
+            }
             options.Cache.Clear();
             options.LastPairs.Clear();
             SceneView.RepaintAll();
@@ -198,14 +278,15 @@ namespace VRChatTools.Crossings
             options.Cache.Clear();
             options.LastPairs.Clear();
             suite = CrossingScan.Suite.Current;
-            if(change==PlayModeStateChange.EnteredPlayMode)
+            if (change == PlayModeStateChange.EnteredPlayMode)
             {
-                waitingForPlay=false;
-                deadline=EditorApplication.timeSinceStartup+90;
-                firstFrame=-1;
+                waitingForPlay = false;
+                deadline = EditorApplication.timeSinceStartup + 90;
+                firstFrame = -1;
             }
-            if(change==PlayModeStateChange.ExitingPlayMode || change==PlayModeStateChange.EnteredEditMode)
+            if (change == PlayModeStateChange.ExitingPlayMode || change == PlayModeStateChange.EnteredEditMode)
                 CancelTest(null);
+            ScheduleUiRebuild();
         }
 
         void ResetScan()
@@ -221,7 +302,7 @@ namespace VRChatTools.Crossings
         void Select(CrossingScan.Region region)
         {
             selected = region;
-            recheck=null;
+            recheck = null;
             zoom = 1;
             orbit = Vector2.zero;
             SceneView.RepaintAll();
@@ -230,150 +311,276 @@ namespace VRChatTools.Crossings
         internal void TriggerRescan()
         {
             if (EditorApplication.isCompiling) return;
-            if (!root || !body) { Focus(); return; }
-            if (EditorApplication.isPlaying)
-            {
-                if (suite == CrossingScan.Suite.Current)
-                    suite = extendedPlay ? CrossingScan.Suite.Extended : CrossingScan.Suite.Core;
-                Run();
-            }
-            else
-            {
-                Run();
-            }
+            if (!root || !body) { activeWorkbenchTab = 0; Focus(); RebuildUi(); return; }
+            if (reviewHost) reviewHost.UiClearGallery();
+            if (EditorApplication.isPlaying && suite == CrossingScan.Suite.Current)
+                suite = extendedPlay ? CrossingScan.Suite.Extended : CrossingScan.Suite.Core;
+            Run();
         }
 
         void Run()
         {
-            var previous=scan;
+            var previous = scan;
             ResetScan();
             search = "";
-            listScroll = Vector2.zero;
             try
             {
-                options.Menu=EditorApplication.isPlaying ? (sweepPlayStates && suite!=CrossingScan.Suite.Current) : sampleMenu;
-                options.Shape=shape;
-                options.Stress=shape>=0 && !EditorApplication.isPlaying;
-                options.Budget=(EditorApplication.isPlaying && sweepPlayStates && sweepAllMenuStates) ? 200 : budget;
-                options.CheckNearMiss=checkNearMiss;
-                options.NearMissMm=nearMissMm;
-                options.IncludeRigidProps=includeRigidProps;
-                options.PhysBoneGravity=physBoneGravity;
-                options.ExtraBodies=extraBodies.Where(x=>x && x!=body && root && x.transform.IsChildOf(root.transform)).Distinct().ToList();
-                options.ExcludedRefSlots=new System.Collections.Generic.HashSet<int>(excludedRefSlots);
-                options.ReferenceSlot=merged ? referenceSlot : -1;
-                options.LayerSlot=merged ? layerSlot : -1;
-                scan = CrossingScan.Run(root,body,layer,suite,filtered,skipAnatomy,excluded,options);
-                if(previous!=null && previous.Root==root && previous.Body==body && previous.Mode==suite)
+                options.Menu = EditorApplication.isPlaying ? (sweepPlayStates && suite != CrossingScan.Suite.Current) : sampleMenu;
+                options.Shape = shape;
+                options.Stress = shape >= 0 && !EditorApplication.isPlaying;
+                options.Budget = (EditorApplication.isPlaying && sweepPlayStates && sweepAllMenuStates) ? 200 : budget;
+                options.CheckNearMiss = checkNearMiss;
+                options.NearMissMm = nearMissMm;
+                options.IncludeRigidProps = includeRigidProps;
+                options.PhysBoneGravity = physBoneGravity;
+                options.ExtraBodies = extraBodies.Where(x => x && x != body && root && x.transform.IsChildOf(root.transform)).Distinct().ToList();
+                options.ExcludedRefSlots = new HashSet<int>(excludedRefSlots);
+                options.ReferenceSlot = merged ? referenceSlot : -1;
+                options.LayerSlot = merged ? layerSlot : -1;
+                scan = CrossingScan.Run(root, body, layer, suite, filtered, skipAnatomy, excluded, options);
+                if (previous != null && previous.Root == root && previous.Body == body && previous.Mode == suite)
                 {
-                    int before=previous.Results.Count(x=>!x.Contact);
-                    int after=scan.Results.Count(x=>!x.Contact);
-                    delta=$"Previous {before}   /   Current {after} review sites";
+                    int before = previous.Results.Count(x => !x.Contact);
+                    int after = scan.Results.Count(x => !x.Contact);
+                    delta = $"Previous {before} / Current {after} review sites";
                 }
                 Select(VisibleRows().FirstOrDefault());
                 int visCount = scan.Results.Count(x => !x.Contact && x.Occurrences.Any(o => o.OpenRay));
                 int uncCount = scan.Results.Count(x => !x.Contact && !x.Occurrences.Any(o => o.OpenRay) && x.Occurrences.Any(o => o.Visibility == CrossingIndex.Exposure.Uncertain));
-                CrossingRigSupport.Log.Info($"Scan complete on '{root.name}' ({scan.Source}, {suite}): {visCount} likely visible, {uncCount} uncertain, {scan.Pairs} pairs in {scan.Milliseconds:N0} ms.");
+                CrossingRigSupport.Log.Info($"Scan complete on '{root.name}' ({scan.Source}, {suite}): {visCount} likely external, {uncCount} unsure, {scan.Pairs} pairs in {scan.Milliseconds:N0} ms.");
                 lastPlayTestError = null;
-                CrossingReport.Publish(this,scan,!apiSuppressSceneFocus);
+                CrossingReport.Publish(this, scan, !apiSuppressSceneFocus);
             }
             catch (OperationCanceledException) { message = lastPlayTestError = "Canceled. No partial results shown."; CrossingRigSupport.Log.Trace("Scan canceled by user."); }
             catch (InvalidOperationException e) { message = lastPlayTestError = e.Message; CrossingRigSupport.Log.Warn("Scan blocked: " + e.Message); }
             catch (ArgumentException e) { message = lastPlayTestError = e.Message; CrossingRigSupport.Log.Warn("Scan argument error: " + e.Message); }
             catch (Exception e) { message = lastPlayTestError = e.GetBaseException().Message; CrossingRigSupport.Log.Error(e, "Scan failed"); }
+            RebuildUi();
         }
 
-        void OnGUI()
+        // ==================== UI TOOLKIT WORKBENCH SHELL ====================
+
+        public void CreateGUI()
         {
-            scroll = EditorGUILayout.BeginScrollView(scroll);
-            EditorGUILayout.Space(6);
-            EditorGUILayout.BeginHorizontal();
-            EditorGUILayout.LabelField("Clipping Check", EditorStyles.boldLabel, GUILayout.Width(100));
-            EditorGUILayout.LabelField(CrossingRigSupport.VersionTag, EditorStyles.miniLabel);
-            if(GUILayout.Button(new GUIContent("?", "Show or hide the 3-step Quick Start guide."), GUILayout.Width(24)))
-            {
-                showGuide = !showGuide;
-                EditorPrefs.SetBool(GuideDismissedPrefKey, !showGuide);
-            }
-            if(GUILayout.Button(new GUIContent("Last review", "Re-open the last Clipping Review window (Tools -> Avatar Clipping Utility -> Clipping Review)."), GUILayout.Width(96)))
-                CrossingReport.Open();
-            EditorGUILayout.EndHorizontal();
+            EnsureReviewHost();
+            rootVisualElement.Clear();
+            uiRoot = new VisualElement();
+            UI.StyleCanvas(uiRoot);
+            uiRoot.focusable = true;
+            uiRoot.RegisterCallback<KeyDownEvent>(OnWorkbenchKeyDown);
+            rootVisualElement.Add(uiRoot);
 
-            if (showGuide || !root)
-            {
-                EditorGUILayout.BeginVertical(EditorStyles.helpBox);
-                EditorGUILayout.LabelField("Quick Start (100% nondestructive)", EditorStyles.boldLabel);
-                EditorGUILayout.LabelField(
-                    "1. Select Avatar & Body mesh below (or click Auto-Find). Optionally uncheck intentional submeshes like nails/piercings.\n" +
-                    "2. Click 'Run Play Mode poses' — runs poses & menu sweep, switches to Scene View, and opens Clipping Review.\n" +
-                    "3. In Clipping Review, click '1. Spawn poses in Scene', then '2. Start review' (click rings or press ← / →).",
-                    EditorStyles.wordWrappedMiniLabel);
-                if (root)
-                {
-                    EditorGUILayout.BeginHorizontal();
-                    GUILayout.FlexibleSpace();
-                    if (GUILayout.Button("Hide guide", EditorStyles.miniButton, GUILayout.Width(90)))
-                    {
-                        showGuide = false;
-                        EditorPrefs.SetBool(GuideDismissedPrefKey, true);
-                    }
-                    EditorGUILayout.EndHorizontal();
-                }
-                EditorGUILayout.EndVertical();
-            }
+            headerSlot = new VisualElement();
+            headerSlot.style.backgroundColor = UI.HeaderBg;
+            headerSlot.style.borderBottomWidth = 1f;
+            headerSlot.style.borderBottomColor = UI.Border;
+            UI.SetPadding(headerSlot.style, 8f, 12f);
+            headerSlot.style.flexShrink = 0;
+            uiRoot.Add(headerSlot);
 
-            EditorGUI.BeginDisabledGroup(queued);
-            EditorGUI.BeginChangeCheck();
-            EditorGUILayout.BeginHorizontal();
-            var next = (GameObject)EditorGUILayout.ObjectField(new GUIContent("Avatar",
-                "Root GameObject of your VRChat avatar in the active scene. Click 'Auto-Find' if empty."), root, typeof(GameObject), true);
-            if (GUILayout.Button(new GUIContent("Auto-Find", "Automatically finds your VRChat avatar in the open scene (or lets you pick if you have multiple)."), EditorStyles.miniButton, GUILayout.Width(74)))
+            navSlot = new VisualElement();
+            navSlot.style.backgroundColor = UI.HeaderBg;
+            navSlot.style.borderBottomWidth = 1f;
+            navSlot.style.borderBottomColor = UI.Border;
+            UI.SetPadding(navSlot.style, 6f, 12f);
+            navSlot.style.flexShrink = 0;
+            uiRoot.Add(navSlot);
+
+            bodySlot = new VisualElement();
+            bodySlot.style.flexGrow = 1;
+            bodySlot.style.flexShrink = 1;
+            bodySlot.style.flexDirection = FlexDirection.Column;
+            uiRoot.Add(bodySlot);
+
+            tooltipHost = UI.AttachTooltipHost(rootVisualElement);
+            RebuildUi();
+        }
+
+        void OnWorkbenchKeyDown(KeyDownEvent ev)
+        {
+            if (ev == null || ev.ctrlKey || ev.commandKey || ev.altKey) return;
+            // Don't hijack keys when typing inside a TextField / search input
+            if (rootVisualElement.focusController?.focusedElement is TextInputBaseField<string>) return;
+            if (ev.keyCode == KeyCode.R && root && body && !queued)
             {
-                var avis = UnityEngine.Object.FindObjectsOfType<VRC.SDK3.Avatars.Components.VRCAvatarDescriptor>();
-                if (avis.Length == 0)
-                    EditorUtility.DisplayDialog("No Avatar Found", "No VRCAvatarDescriptor was found in the open scene. Drag your avatar prefab into the scene first.", "OK");
-                else if (avis.Length == 1)
-                    next = avis[0].gameObject;
-                else
-                {
-                    var menu = new GenericMenu();
-                    foreach (var a in avis)
-                    {
-                        var go = a.gameObject;
-                        menu.AddItem(new GUIContent(go.name), go == root, () =>
-                        {
-                            root = go;
-                            body = CrossingRigSupport.FindBaseBodyRenderer(root);
-                            layer = null; excluded.Clear(); extraBodies.Clear(); excludedRefSlots.Clear();
-                            options.Cache.Clear(); options.LastPairs.Clear(); merged = false; shape = -1;
-                            LoadAvatarPrefs(); ResetScan(); Repaint();
-                        });
-                    }
-                    menu.ShowAsContext();
-                }
+                TriggerRescan();
+                ev.StopPropagation();
+                return;
             }
-            EditorGUILayout.EndHorizontal();
-            if (next != root)
+            if (activeWorkbenchTab == 1 && reviewHost != null && reviewHost.UiHandleShortcut(ev.keyCode))
             {
+                ev.StopPropagation();
+            }
+        }
+
+        internal void ScheduleUiRebuild()
+        {
+            if (uiRebuildQueued) return;
+            uiRebuildQueued = true;
+            EditorApplication.delayCall += () =>
+            {
+                uiRebuildQueued = false;
+                if (this) RebuildUi();
+            };
+        }
+
+        internal void UpdatePlayStatusUi()
+        {
+            if (playStatusLabel != null) playStatusLabel.text = PlayTestStatusText;
+            if (playStatusBarFill != null) playStatusBarFill.style.width = Length.Percent(PlayTestProgress * 100f);
+        }
+
+        internal void RebuildUi()
+        {
+            if (uiRoot == null || headerSlot == null || navSlot == null || bodySlot == null) return;
+            EnsureReviewHost();
+            playStatusLabel = null;
+            playStatusBarFill = null;
+
+            // Keep outer shell surfaces synced when toggling Dark / Light mode
+            UI.StyleCanvas(uiRoot);
+            tooltipHost?.HideAndRefreshTheme();
+            headerSlot.style.backgroundColor = UI.HeaderBg;
+            headerSlot.style.borderBottomColor = UI.Border;
+            navSlot.style.backgroundColor = UI.HeaderBg;
+            navSlot.style.borderBottomColor = UI.Border;
+
+            BuildHeader();
+            BuildStepNav();
+
+            bodySlot.Clear();
+            if (activeWorkbenchTab == 0) BuildSetupTab(bodySlot);
+            else if (activeWorkbenchTab == 1) BuildReviewTab(bodySlot);
+            else BuildDetailsTab(bodySlot);
+
+            // Clear native VisualElement.tooltip strings after transferring them to TooltipHost so Unity never renders overlapping OS tooltips
+            tooltipHost?.HarvestNativeTooltips();
+        }
+
+        void BuildHeader()
+        {
+            headerSlot.Clear();
+            var row = UI.Row(6f, false, Align.Center);
+
+            var title = UI.Heading("Avatar Clipping Utility", 13.5f);
+            title.style.marginRight = 6f;
+            row.Add(title);
+
+            row.Add(UI.Pill($"v{CrossingRigSupport.ToolVersion}", UI.Tone.Neutral, CrossingRigSupport.VersionTag));
+
+            var flex = new VisualElement();
+            flex.style.flexGrow = 1;
+            row.Add(flex);
+
+            var themeBtn = UI.Btn(UI.IsLightMode ? "Dark" : "Light", () =>
+            {
+                UI.IsLightMode = !UI.IsLightMode;
+                RebuildUi();
+            }, UI.BtnVariant.Secondary, UI.IsLightMode ? "Return to Dark mode." : "Switch to Light mode (for heathens).", 24f, 11f);
+            themeBtn.style.marginRight = 4f;
+            row.Add(themeBtn);
+
+            var data = reviewHost != null ? reviewHost.UiData : null;
+            if (data != null && !queued)
+            {
+                if (root && body)
+                {
+                    var rescan = UI.Btn("Rescan", TriggerRescan, UI.BtnVariant.Secondary, "Re-run the scan to verify fixes (shortcut: R).", 24f, 11f);
+                    rescan.style.marginRight = 4f;
+                    row.Add(rescan);
+                }
+                var html = UI.Btn("Export HTML", () => reviewHost.UiExportHtml(), UI.BtnVariant.Secondary, "Export a searchable HTML report with previews.", 24f, 11f);
+                row.Add(html);
+            }
+            headerSlot.Add(row);
+        }
+
+        void BuildStepNav()
+        {
+            navSlot.Clear();
+            var data = reviewHost != null ? reviewHost.UiData : null;
+            int visCount = (data != null && reviewHost.UiCounts != null && reviewHost.UiCounts.Length > 0) ? reviewHost.UiCounts[0] : -1;
+            string revLabel = visCount >= 0 ? $"2. Review ({visCount})" : "2. Review";
+            string detLabel = data != null ? $"3. Details ({reviewHost.UiSites.Length})" : "3. Details";
+
+            var seg = UI.Segmented(
+                new[] { "1. Setup & Scan", revLabel, detLabel },
+                new[] {
+                    "Step 1 & 2: Pick your avatar, choose a preset, and run a scan.",
+                    "Step 3: Spawn poses in Scene View, inspect spots, copy Blender scripts, or mute.",
+                    "Technical breakdown: Overview, Sites, Poses, Layers, Coverage, and Menu Controls."
+                },
+                activeWorkbenchTab,
+                idx => { activeWorkbenchTab = idx; RebuildUi(); },
+                30f);
+            navSlot.Add(seg);
+        }
+
+        // ==================== TAB 1: GUIDED SETUP & SCAN ====================
+
+        void BuildSetupTab(VisualElement host)
+        {
+            var scroll = UI.Scroller();
+            UI.SetPadding(scroll.contentContainer.style, 12f, 12f);
+            host.Add(scroll);
+
+            bool avatarReady = root && root.activeInHierarchy && body && body.sharedMesh && body.sharedMesh.isReadable;
+
+            // --- STEP 1: PICK YOUR AVATAR ---
+            var step1 = UI.Card(12f, 14f, 10f);
+            step1.Add(UI.StepHeader(1, "Pick Your Avatar",
+                avatarReady ? $"Ready: {root.name} ({body.name})" : "Select your avatar in the active scene so we can check clothing against its body.",
+                complete: avatarReady, active: !avatarReady));
+
+            var aviRow = UI.Row(6f, false, Align.Center);
+            aviRow.style.marginBottom = 6f;
+            var aviLbl = UI.Body("Avatar", 11.5f, UI.TextSecondary);
+            aviLbl.style.width = 70f;
+            aviLbl.style.flexShrink = 0f;
+            aviRow.Add(aviLbl);
+            var aviField = UI.ObjField(root, true, next =>
+            {
+                if (next == root) return;
                 root = next;
                 body = root ? CrossingRigSupport.FindBaseBodyRenderer(root) : null;
-                layer = null;
-                excluded.Clear();
-                extraBodies.Clear();
-                excludedRefSlots.Clear();
-                options.Cache.Clear(); options.LastPairs.Clear();
-                merged=false; shape=-1;
-                LoadAvatarPrefs();
-            }
-            var oldBody=body;
-            EditorGUILayout.BeginHorizontal();
-            body = (SkinnedMeshRenderer)EditorGUILayout.ObjectField(new GUIContent("Body mesh",
-                "Main inner body SkinnedMeshRenderer (usually 'Body'). All garments are checked against this."), body, typeof(SkinnedMeshRenderer), true);
-            if (root && !body && GUILayout.Button(new GUIContent("Auto-Pick", "Automatically pick the main Body mesh on your avatar."), EditorStyles.miniButton, GUILayout.Width(74)))
-                body = CrossingRigSupport.FindBaseBodyRenderer(root);
-            EditorGUILayout.EndHorizontal();
-            if (body!=oldBody) { merged=false; shape=-1; excludedRefSlots.Clear(); options.Cache.Clear(); options.LastPairs.Clear(); }
+                layer = null; excluded.Clear(); extraBodies.Clear(); excludedRefSlots.Clear();
+                options.Cache.Clear(); options.LastPairs.Clear(); merged = false; shape = -1;
+                LoadAvatarPrefs(); ResetScan(); RebuildUi();
+            }, "Root GameObject of your VRChat avatar in the active scene.");
+            aviField.SetEnabled(!queued);
+            aviRow.Add(aviField);
+            var findBtn = UI.Btn("Auto-Find", PickAvatarFromScene, UI.BtnVariant.Secondary, "Find your VRChat avatar in the open scene.", 22f, 11f);
+            findBtn.style.marginLeft = 6f;
+            findBtn.style.flexShrink = 0f;
+            findBtn.SetEnabled(!queued);
+            aviRow.Add(findBtn);
+            step1.Add(aviRow);
 
+            var bodyRow = UI.Row(6f, false, Align.Center);
+            bodyRow.style.marginBottom = 6f;
+            var bodyLbl = UI.Body("Body mesh", 11.5f, UI.TextSecondary);
+            bodyLbl.style.width = 70f;
+            bodyLbl.style.flexShrink = 0f;
+            bodyRow.Add(bodyLbl);
+            var bodyField = UI.ObjField(body, true, next =>
+            {
+                if (next == body) return;
+                body = next; merged = false; shape = -1; excludedRefSlots.Clear();
+                options.Cache.Clear(); options.LastPairs.Clear(); ResetScan(); RebuildUi();
+            }, "Main inner body SkinnedMeshRenderer (usually 'Body').");
+            bodyField.SetEnabled(!queued);
+            bodyRow.Add(bodyField);
+            if (root && !body)
+            {
+                var pickBody = UI.Btn("Auto-Pick", () => { body = CrossingRigSupport.FindBaseBodyRenderer(root); ResetScan(); RebuildUi(); }, UI.BtnVariant.Secondary, "Automatically detect the avatar's base body mesh.", 22f, 11f);
+                pickBody.style.marginLeft = 6f;
+                pickBody.style.flexShrink = 0f;
+                pickBody.SetEnabled(!queued);
+                bodyRow.Add(pickBody);
+            }
+            step1.Add(bodyRow);
+
+            // Live contextual validation banners (errors/warnings only when needed, crisp readiness strip otherwise)
             if (EditorApplication.timeSinceStartup - lastSceneCheckTime > 1.0)
             {
                 lastSceneCheckTime = EditorApplication.timeSinceStartup;
@@ -381,209 +588,412 @@ namespace VRChatTools.Crossings
                     .Count(a => a && a.gameObject.activeInHierarchy);
             }
             if (cachedActiveAvatars > 1)
-                EditorGUILayout.HelpBox(
-                    $"Multiple active avatars detected in scene ({cachedActiveAvatars} active). Only the avatar selected above will be scanned and shown, but extra active avatars can overlap Pose Gallery clones or cause GestureManager to target another avatar.",
-                    MessageType.Warning);
+                step1.Add(UI.Banner($"{cachedActiveAvatars} active avatars in scene. Only '{(root ? root.name : "selected")}' will be scanned; extra active avatars can overlap Pose Gallery clones.", UI.Tone.Warning));
 
             if (!root)
-                EditorGUILayout.HelpBox("Select an avatar above or click 'Auto-Find'.", MessageType.Warning);
+                step1.Add(UI.Banner("No avatar selected yet. Drag your avatar from the Hierarchy or click Auto-Find.", UI.Tone.Warning));
             else if (!root.activeInHierarchy)
-                EditorGUILayout.HelpBox($"'{root.name}' is disabled in the Hierarchy. Enable it before running a scan.", MessageType.Warning);
+                step1.Add(UI.Banner($"'{root.name}' is disabled in the Hierarchy. Enable it before scanning.", UI.Tone.Warning));
             else if (!body)
-                EditorGUILayout.HelpBox("Select a Body mesh above or click 'Auto-Pick'.", MessageType.Warning);
+                step1.Add(UI.Banner("No Body SkinnedMeshRenderer selected. Click Auto-Pick or assign your base body mesh.", UI.Tone.Warning));
             else if (!body.sharedMesh)
-                EditorGUILayout.HelpBox("'" + body.name + "' has no mesh assigned.", MessageType.Error);
+                step1.Add(UI.Banner($"'{body.name}' has no mesh asset assigned.", UI.Tone.Major));
             else if (!body.sharedMesh.isReadable)
             {
-                EditorGUILayout.HelpBox(
-                    $"'{body.name}' has Read/Write disabled in its FBX import settings. Click 'Select FBX Asset' below, enable Read/Write, and click Apply.",
-                    MessageType.Error);
-                string assetPath = AssetDatabase.GetAssetPath(body.sharedMesh);
-                if (!string.IsNullOrEmpty(assetPath) && GUILayout.Button("Select FBX Asset (" + System.IO.Path.GetFileName(assetPath) + ")", GUILayout.Height(24)))
-                {
-                    var obj = AssetDatabase.LoadMainAssetAtPath(assetPath);
-                    if (obj) { Selection.activeObject = obj; EditorGUIUtility.PingObject(obj); }
-                }
+                string fbxPath = AssetDatabase.GetAssetPath(body.sharedMesh);
+                Action selectFbx = null;
+                if (!string.IsNullOrEmpty(fbxPath))
+                    selectFbx = () => { var obj = AssetDatabase.LoadMainAssetAtPath(fbxPath); if (obj) { Selection.activeObject = obj; EditorGUIUtility.PingObject(obj); } };
+                step1.Add(UI.Banner($"'{body.name}' has Read/Write disabled on its FBX. Enable Read/Write in Import Settings and click Apply.", UI.Tone.Major,
+                    selectFbx != null ? "Select FBX" : null, selectFbx));
             }
-
-            if (root && root.activeInHierarchy)
+            else
             {
+                // Transform sanity warning if off-origin
                 var tr = root.transform;
-                var issues = new System.Collections.Generic.List<string>();
-                if (tr.position.sqrMagnitude > 1e-4f)
-                    issues.Add($"position is ({tr.position.x:F2}, {tr.position.y:F2}, {tr.position.z:F2}) instead of (0, 0, 0)");
-                if (Quaternion.Angle(tr.rotation, Quaternion.identity) > 1f)
-                    issues.Add($"rotation is non-zero ({tr.eulerAngles.x:F0}°, {tr.eulerAngles.y:F0}°, {tr.eulerAngles.z:F0}°)");
+                var issues = new List<string>();
+                if (tr.position.sqrMagnitude > 1e-4f) issues.Add($"position ({tr.position.x:F2}, {tr.position.y:F2}, {tr.position.z:F2})");
+                if (Quaternion.Angle(tr.rotation, Quaternion.identity) > 1f) issues.Add($"rotation ({tr.eulerAngles.x:F0}°, {tr.eulerAngles.y:F0}°, {tr.eulerAngles.z:F0}°)");
                 var sc = tr.lossyScale;
-                if (Mathf.Abs(sc.x - sc.y) > 0.01f || Mathf.Abs(sc.y - sc.z) > 0.01f)
-                    issues.Add($"non-uniform scale ({sc.x:F2}, {sc.y:F2}, {sc.z:F2})");
-                if (tr.parent != null)
-                    issues.Add($"nested under '{tr.parent.name}' (Edit Mode pose sweeps expect a top-level avatar)");
+                if (Mathf.Abs(sc.x - sc.y) > 0.01f || Mathf.Abs(sc.y - sc.z) > 0.01f) issues.Add("non-uniform scale");
+                if (tr.parent != null) issues.Add($"nested under '{tr.parent.name}'");
                 if (issues.Count > 0)
-                    EditorGUILayout.HelpBox($"Transform warning on '{root.name}': " + string.Join("; ", issues) + ".", MessageType.Warning);
+                    step1.Add(UI.Banner($"Transform notice: {string.Join(", ", issues)}.", UI.Tone.Warning));
+
+                int activeLayers = root.GetComponentsInChildren<SkinnedMeshRenderer>(false).Count(r => r && r != body && r.enabled && r.sharedMesh);
+                var readyRow = UI.Row(6f, true, Align.Center);
+                readyRow.style.marginTop = 2f;
+                readyRow.Add(UI.Pill("Ready", UI.Tone.Success));
+                var stats = UI.Subtle($"  {body.sharedMesh.triangles.Length / 3:N0} body tris  ·  {activeLayers} active garment mesh{(activeLayers == 1 ? "" : "es")}");
+                readyRow.Add(stats);
+                step1.Add(readyRow);
             }
 
-            if (EditorGUI.EndChangeCheck()) { SaveInspectorPrefs(); ResetScan(); }
+            // Optional inline Body submeshes (nails/piercings) — no nested card border
             if (body && body.sharedMesh && !merged && body.sharedMesh.subMeshCount > 1)
             {
-                editRefSlots = EditorGUILayout.Foldout(editRefSlots, new GUIContent($"Body submeshes ({excludedRefSlots.Count} excluded — e.g. nails/piercings)",
-                    "Uncheck intentional submeshes (nails, piercings, eyelashes) to exclude them from clipping checks."), true);
+                var subWrap = UI.Disclosure(
+                    "Body submeshes (skip nails / piercings)",
+                    editRefSlots,
+                    next => { editRefSlots = next; RebuildUi(); },
+                    out var subBody,
+                    excludedRefSlots.Count > 0 ? $"{excludedRefSlots.Count} skipped" : null,
+                    inline: true);
+                subWrap.style.marginTop = 8f;
+                subWrap.style.marginBottom = 0f;
                 if (editRefSlots)
                 {
-                    EditorGUILayout.LabelField("Uncheck intentional submeshes (nails, piercings, eyes) to skip them on the body mesh:", EditorStyles.wordWrappedMiniLabel);
+                    subBody.Add(UI.Subtle("Uncheck intentional submeshes on Body so they are skipped across all poses."));
                     var mats = body.sharedMaterials;
                     for (int s = 0; s < body.sharedMesh.subMeshCount; s++)
                     {
+                        int slotIdx = s;
                         string mName = (s < mats.Length && mats[s]) ? mats[s].name : $"Submesh {s}";
-                        bool inc = !excludedRefSlots.Contains(s);
-                        bool nextInc = EditorGUILayout.ToggleLeft($"[{s}] {mName}", inc);
-                        if (nextInc != inc)
+                        bool inc = !excludedRefSlots.Contains(slotIdx);
+                        var t = UI.Check($"[{slotIdx}] {mName}", inc, nextInc =>
                         {
-                            if (nextInc) excludedRefSlots.Remove(s);
-                            else excludedRefSlots.Add(s);
-                            SaveAvatarPrefs();
-                            ResetScan();
-                        }
+                            if (nextInc) excludedRefSlots.Remove(slotIdx);
+                            else if (!excludedRefSlots.Contains(slotIdx)) excludedRefSlots.Add(slotIdx);
+                            SaveAvatarPrefs(); ResetScan(); RebuildUi();
+                        });
+                        t.SetEnabled(!queued);
+                        subBody.Add(t);
                     }
-                    if (excludedRefSlots.Count > 0 && GUILayout.Button("Include all body submeshes"))
+                    if (excludedRefSlots.Count > 0)
                     {
-                        excludedRefSlots.Clear();
-                        SaveAvatarPrefs();
-                        ResetScan();
+                        var resetSub = UI.Btn("Include all body submeshes", () => { excludedRefSlots.Clear(); SaveAvatarPrefs(); ResetScan(); RebuildUi(); }, UI.BtnVariant.Secondary, "Re-enable every excluded submesh on the body renderer.", 22f, 11f);
+                        resetSub.style.marginTop = 4f;
+                        subBody.Add(resetSub);
                     }
                 }
+                step1.Add(subWrap);
             }
-            EditorGUI.EndDisabledGroup();
+            scroll.Add(step1);
 
-            // Primary recommended step right at the top!
-            EditorGUILayout.Space(4);
-            DrawPlayTest();
-            EditorGUILayout.Space(4);
+            // --- STEP 2: CHOOSE SCAN MODE & RUN ---
+            var step2 = UI.Card(12f, 14f, 10f);
+            bool hasReport = reviewHost != null && reviewHost.UiData != null;
+            step2.Add(UI.StepHeader(2, "Choose Scan Mode & Run",
+                "Play Mode tests your real post-build VRCFury, Modular Avatar, and optimizer outfits without editing any assets.",
+                complete: hasReport && !queued, active: avatarReady && !hasReport));
 
-            // 1-click presets bar
-            EditorGUILayout.BeginHorizontal();
-            EditorGUILayout.LabelField(new GUIContent("Presets", "Apply recommended settings for your workflow. Nothing runs until you click Run Play Mode poses or Scan."), EditorStyles.miniBoldLabel, GUILayout.Width(52));
-            if (GUILayout.Button(new GUIContent("Recommended", "Best everyday setup: Play Mode extended VRChat poses + sweep all allowable menu toggles/radials (60 wait frames), material/UDIM visibility ON, rigid props ON, anatomy auto-skip ON, Z-fighting OFF for speed."), EditorStyles.miniButtonLeft))
-                ApplyRecommendedPreset();
-            if (GUILayout.Button(new GUIContent("Quick Edit", "Fast Edit Mode check: Core poses, material/UDIM visibility ON, rigid props ON, anatomy auto-skip ON, no menu sweep or Z-fighting check."), EditorStyles.miniButtonMid))
-                ApplyQuickEditPreset();
-            if (GUILayout.Button(new GUIContent("Strict Pre-Upload", "Thorough pre-upload audit: Extended poses + menu sweep (cap 16 states) + Z-fighting near-miss (0.05 mm) + rigid props + PhysBone gravity droop."), EditorStyles.miniButtonRight))
-                ApplyStrictPreset();
-            EditorGUILayout.EndHorizontal();
+            var presetSeg = UI.Segmented(
+                new[] { "Recommended", "Quick Edit", "Strict Pre-Upload" },
+                new[] {
+                    "Play Mode extended poses (up to 20) + auto-sweep all non-cosmetic FX outfits & sliders.",
+                    "Fast Edit Mode check on 8 core poses (no Play Mode build or menu sweep).",
+                    "Extended poses + menu sweep + Z-fighting near-miss check + PhysBone gravity droop."
+                },
+                activePreset,
+                idx =>
+                {
+                    activePreset = idx;
+                    if (idx == 0) ApplyRecommendedPreset();
+                    else if (idx == 1) ApplyQuickEditPreset();
+                    else ApplyStrictPreset();
+                    RebuildUi();
+                }, 28f);
+            presetSeg.SetEnabled(!queued);
+            step2.Add(presetSeg);
 
-            // Secondary / Edit Mode & advanced options (collapsed by default so defaults stay effortless)
-            editOptions = EditorGUILayout.Foldout(editOptions, new GUIContent("Edit Mode & advanced options",
-                "Optional filters, split-body meshes, rigid props, PhysBone droop, single-layer checks, and Edit Mode quick scans."), true);
+            string presetDesc = activePreset == 0
+                ? "Tests up to 20 VRChat poses + sweeps FX outfit toggles & radial sliders (skips colors & locomotion)."
+                : activePreset == 1
+                    ? "Fast Edit Mode check on 8 core poses. Great for quick weight-paint checks without entering Play Mode."
+                    : "Thorough pre-upload check: 20 poses, menu sweep, Z-fighting clearance warnings, and PhysBone droop.";
+            var descLbl = UI.Subtle(presetDesc, 11f);
+            descLbl.style.marginTop = 6f;
+            descLbl.style.marginBottom = 8f;
+            step2.Add(descLbl);
+
+            if (queued)
+            {
+                var progCard = UI.Col();
+                progCard.style.backgroundColor = UI.TrackBg;
+                UI.SetBorder(progCard.style, 1f, UI.Border);
+                UI.SetRadius(progCard.style, 5f);
+                UI.SetPadding(progCard.style, 10f, 12f);
+
+                playStatusLabel = UI.Body(PlayTestStatusText, 12f, UI.AccentText, true);
+                playStatusLabel.style.marginBottom = 6f;
+                progCard.Add(playStatusLabel);
+
+                var pbar = UI.ProgressBar(PlayTestProgress, 6f);
+                playStatusBarFill = pbar.ElementAt(0);
+                pbar.style.marginBottom = 8f;
+                progCard.Add(pbar);
+
+                progCard.Add(UI.Btn("Cancel Scan", () => CancelTest("Canceled. Play Mode is controlled separately."), UI.BtnVariant.Danger, "Abort the queued or running scan.", 26f, 11.5f));
+                step2.Add(progCard);
+            }
+            else
+            {
+                var tExt = UI.Check("Extended poses (up to 20 VRChat poses instead of 8)", extendedPlay, v => { extendedPlay = v; SaveInspectorPrefs(); },
+                    "Tests prone, sitting, kneeling, crouching, kicks, and overhead reaches.");
+                step2.Add(tExt);
+                var tSweep = UI.Check("Auto-sweep menu outfits & sliders (nondestructive)", sweepPlayStates, v => { sweepPlayStates = v; SaveInspectorPrefs(); RebuildUi(); },
+                    "Toggles Expression Menu outfits & radial sliders in Play Mode, respects mutual exclusions, and restores every parameter.");
+                step2.Add(tSweep);
+
+                // Primary CTA
+                bool canRunPlay = avatarReady && !EditorApplication.isCompiling &&
+                    (EditorApplication.isPlaying || !EditorApplication.isPlayingOrWillChangePlaymode);
+                string primaryText = EditorApplication.isPlaying ? "Run Play Mode Scan" : "Enter Play Mode & Run Scan";
+                var runBtn = UI.Btn(primaryText, () => QueueTest(), UI.BtnVariant.Primary,
+                    "Enters Play Mode if needed, runs the nondestructive pose & menu scan, switches to Scene View, and opens the Review tab.", 38f, 13f);
+                runBtn.style.marginTop = 10f;
+                runBtn.SetEnabled(canRunPlay);
+                step2.Add(runBtn);
+
+                // Secondary quick actions
+                var secRow = UI.Row(6f, true, Align.Center);
+                secRow.style.marginTop = 6f;
+                if (EditorApplication.isPlaying)
+                {
+                    var liveBtn = UI.Btn("Scan Live Frame Only", () => { suite = CrossingScan.Suite.Current; Run(); }, UI.BtnVariant.Secondary,
+                        "Checks only the exact current Play Mode pose and outfit.", 26f, 11.5f);
+                    liveBtn.style.flexGrow = 1;
+                    liveBtn.SetEnabled(avatarReady && !EditorApplication.isCompiling);
+                    secRow.Add(liveBtn);
+                }
+                else
+                {
+                    var editBtn = UI.Btn("Quick Edit Mode Scan (No Play Mode)", () => {
+                        suite = activePreset == 2 ? CrossingScan.Suite.Extended : CrossingScan.Suite.Core;
+                        sampleMenu = activePreset == 2;
+                        Run();
+                    }, UI.BtnVariant.Secondary, "Fast pre-build Edit Mode scan without entering Play Mode.", 26f, 11.5f);
+                    editBtn.style.flexGrow = 1;
+                    editBtn.SetEnabled(avatarReady && !EditorApplication.isCompiling);
+                    secRow.Add(editBtn);
+                }
+                if (hasReport)
+                {
+                    var openRev = UI.Btn("Open Review ›", () => { activeWorkbenchTab = 1; RebuildUi(); }, UI.BtnVariant.Secondary, "Switch to the Review tab for the latest scan.", 26f, 11.5f);
+                    openRev.style.marginLeft = 6f;
+                    secRow.Add(openRev);
+                }
+                step2.Add(secRow);
+            }
+
+            if (!string.IsNullOrWhiteSpace(message))
+            {
+                var warn = UI.Banner(message, UI.Tone.Warning);
+                warn.style.marginTop = 8f;
+                warn.style.marginBottom = 0f;
+                step2.Add(warn);
+            }
+            scroll.Add(step2);
+
+            // --- COLLAPSIBLE ADVANCED & EDIT MODE OPTIONS ---
+            var adv = UI.Disclosure("Advanced & Edit Mode Options", editOptions, v => { editOptions = v; RebuildUi(); }, out var advBody);
             if (editOptions)
             {
-                EditorGUI.BeginDisabledGroup(queued);
+                advBody.SetEnabled(!queued);
+
+                // Play Mode sweep tuning
+                advBody.Add(UI.Body("Play Mode Sweep Tuning", 11.5f, UI.TextPrimary, true));
+                var waitSlider = new SliderInt("Wait frames", 1, 120) { value = settleFrames, showInputField = true, tooltip = "Frames to wait after entering Play Mode so VRCFury / Modular Avatar / GestureManager finish initializing." };
+                UI.StyleField(waitSlider);
+                waitSlider.RegisterValueChangedCallback(ev => { settleFrames = ev.newValue; SaveInspectorPrefs(); });
+                advBody.Add(waitSlider);
+
+                if (sweepPlayStates)
+                {
+                    advBody.Add(UI.Check("Sweep all allowable menu toggles & radials (up to 200)", sweepAllMenuStates, v => { sweepAllMenuStates = v; SaveInspectorPrefs(); RebuildUi(); }));
+                    if (!sweepAllMenuStates)
+                    {
+                        var capSlider = new SliderInt("Max menu states", 1, 64) { value = budget, showInputField = true };
+                        UI.StyleField(capSlider);
+                        capSlider.RegisterValueChangedCallback(ev => { budget = ev.newValue; SaveInspectorPrefs(); });
+                        advBody.Add(capSlider);
+                    }
+                    advBody.Add(UI.Check("Test cosmetic & locomotion controls too (Force all)", options.ForceMenuTrials, v => { options.ForceMenuTrials = v; SaveInspectorPrefs(); },
+                        "Bypass cosmetic and locomotion skips as well as duplicate-state reuse."));
+                }
+
+                advBody.Add(UI.Divider(8f));
+                advBody.Add(UI.Body("Geometry & Visibility Filters", 11.5f, UI.TextPrimary, true));
+                advBody.Add(UI.Check("Respect material, UDIM discard & alpha masks (Recommended)", filtered, v => { filtered = v; SaveInspectorPrefs(); ResetScan(); }));
+                advBody.Add(UI.Check("Skip hair, ears, tails & facial details (Recommended)", skipAnatomy, v => { skipAnatomy = v; SaveInspectorPrefs(); ResetScan(); }));
+                advBody.Add(UI.Check("Include rigid props (MeshRenderers)", includeRigidProps, v => { includeRigidProps = v; SaveInspectorPrefs(); ResetScan(); }));
+                advBody.Add(UI.Check("Simulate PhysBone gravity droop (beta)", physBoneGravity, v => { physBoneGravity = v; SaveInspectorPrefs(); ResetScan(); }));
+                advBody.Add(UI.Check("Warn Z-fighting / near-miss clearances", checkNearMiss, v => { checkNearMiss = v; SaveInspectorPrefs(); ResetScan(); RebuildUi(); }));
+                if (checkNearMiss)
+                {
+                    var nmSlider = new Slider("Near-miss clearance (mm)", 0.02f, 0.25f) { value = nearMissMm, showInputField = true };
+                    UI.StyleField(nmSlider);
+                    nmSlider.RegisterValueChangedCallback(ev => { nearMissMm = ev.newValue; SaveInspectorPrefs(); ResetScan(); });
+                    advBody.Add(nmSlider);
+                }
+
+                advBody.Add(UI.Divider(8f));
+                advBody.Add(UI.Body("Targeted / Split-Body / Merged Mesh", 11.5f, UI.TextPrimary, true));
+                if (!merged)
+                {
+                    var layerField = UI.ObjField(layer, true, v => { layer = v; ResetScan(); RebuildUi(); }, "Leave empty to scan all garments, or pick one specific garment.");
+                    advBody.Add(UI.LabeledRow("Single garment", layerField, 100f));
+                }
+                var suiteField = new EnumField(suite) { tooltip = "Pose suite used for Edit Mode scans." };
+                UI.StyleField(suiteField);
+                suiteField.SetEnabled(!EditorApplication.isPlaying);
+                suiteField.RegisterValueChangedCallback(ev => { suite = (CrossingScan.Suite)ev.newValue; ResetScan(); });
+                advBody.Add(UI.LabeledRow("Edit pose suite", suiteField, 100f));
+                advBody.Add(UI.Check("Sample menu states in Edit Mode", sampleMenu, v => { sampleMenu = v; ResetScan(); }));
+
+                // Split-body extra inner body meshes
                 if (root && !merged)
                 {
-                    editExtraBodies = EditorGUILayout.Foldout(editExtraBodies, new GUIContent($"Extra body meshes — split-body avatars ({extraBodies.Count})",
-                        "Add extra inner-body SkinnedMeshRenderers (e.g. separate Legs, Arms, or Head meshes) so they are tested as body instead of garments."), true);
+                    var ebBox = UI.Disclosure($"Extra body meshes (split-body avatars)", editExtraBodies, v => { editExtraBodies = v; RebuildUi(); }, out var ebBody,
+                        extraBodies.Count > 0 ? extraBodies.Count.ToString() : null, inline: true);
+                    ebBox.style.marginTop = 6f;
                     if (editExtraBodies)
                     {
-                        EditorGUILayout.BeginHorizontal();
-                        EditorGUILayout.LabelField("Tested as inner body & excluded from outer garments.", EditorStyles.wordWrappedMiniLabel);
-                        if (GUILayout.Button("+", GUILayout.Width(24))) { extraBodies.Add(null); ResetScan(); }
-                        if (extraBodies.Count > 0 && GUILayout.Button("-", GUILayout.Width(24))) { extraBodies.RemoveAt(extraBodies.Count - 1); ResetScan(); }
-                        EditorGUILayout.EndHorizontal();
+                        var ebAct = UI.Row(4f);
+                        ebAct.style.marginBottom = 4f;
+                        ebAct.Add(UI.Btn("+ Add body part", () => { extraBodies.Add(null); ResetScan(); RebuildUi(); }, UI.BtnVariant.Secondary, "Add another inner body renderer for split-body avatars.", 22f, 11f));
+                        if (extraBodies.Count > 0)
+                        {
+                            var rm = UI.Btn("- Remove last", () => { extraBodies.RemoveAt(extraBodies.Count - 1); SaveAvatarPrefs(); ResetScan(); RebuildUi(); }, UI.BtnVariant.Secondary, "Remove the last extra body renderer slot.", 22f, 11f);
+                            rm.style.marginLeft = 4f;
+                            ebAct.Add(rm);
+                        }
+                        ebBody.Add(ebAct);
                         for (int i = 0; i < extraBodies.Count; i++)
                         {
-                            var nb = (SkinnedMeshRenderer)EditorGUILayout.ObjectField($"  Body part [{i}]", extraBodies[i], typeof(SkinnedMeshRenderer), true);
-                            if (nb != extraBodies[i]) { extraBodies[i] = nb; SaveAvatarPrefs(); ResetScan(); }
+                            int idx = i;
+                            var ef = UI.ObjField(extraBodies[idx], true, v => { extraBodies[idx] = v; SaveAvatarPrefs(); ResetScan(); }, "Additional inner-body SkinnedMeshRenderer.");
+                            ebBody.Add(UI.LabeledRow($"Body part [{idx}]", ef, 90f));
                         }
                     }
+                    advBody.Add(ebBox);
                 }
-                EditorGUI.BeginChangeCheck();
-                if (!merged) layer = (SkinnedMeshRenderer)EditorGUILayout.ObjectField(new GUIContent("Layer (empty = all)",
-                    "Leave empty to scan all active garments, or pick one specific SkinnedMeshRenderer to test by itself."), layer, typeof(SkinnedMeshRenderer), true);
-                using (new EditorGUI.DisabledScope(EditorApplication.isPlaying))
-                    suite = (CrossingScan.Suite)EditorGUILayout.EnumPopup(new GUIContent("Pose suite",
-                        "Current: current pose only. Core: 8 key VRChat poses. Extended: up to 20 VRChat poses including prone, sitting, kneeling, and kicks."), suite);
-                filtered = EditorGUILayout.ToggleLeft(new GUIContent("Respect material and UDIM visibility (Recommended)",
-                    "Skips triangles hidden by Poiyomi UDIM discard, d4rkAvatarOptimizer toggles, or invisible/transparent materials."), filtered);
-                checkNearMiss = EditorGUILayout.ToggleLeft(new GUIContent("Warn Z-fighting / near-miss clearances",
-                    "Optional extra pass that flags non-intersecting vertices closer than the threshold (useful for spotting Z-fighting shimmer before upload)."), checkNearMiss);
-                if (checkNearMiss)
-                    nearMissMm = EditorGUILayout.Slider(new GUIContent("  Near-miss clearance (mm)",
-                        "Surface gap below which non-crossing triangles emit a Z-fighting / near-miss warning (default 0.05 mm)."), nearMissMm, 0.02f, 0.25f);
-                includeRigidProps = EditorGUILayout.ToggleLeft(new GUIContent("Include rigid props (MeshRenderers)",
-                    "Also tests active non-skinned MeshRenderer accessories (glasses, hats, rigid armor/shoes) against the reference body."), includeRigidProps);
-                physBoneGravity = EditorGUILayout.ToggleLeft(new GUIContent("Simulate PhysBone gravity droop (beta)",
-                    "Applies a gentle gravity deflection to VRCPhysBone chains on disposable pose clones to catch chest/skirt/ear droop clipping in crouch and prone."), physBoneGravity);
+
+                // Manual garment exclusions
                 if (root && !layer && !merged)
-                    skipAnatomy = EditorGUILayout.ToggleLeft(new GUIContent("Skip hair, ears, tails and facial details (Recommended)",
-                        "Skips dedicated anatomy renderers. Mixed or unrecognized names stay included."), skipAnatomy);
-                if (EditorGUI.EndChangeCheck()) { SaveInspectorPrefs(); ResetScan(); }
-                if (root && !layer && !merged) DrawLayerChoices();
-                DrawOptions();
-                EditorGUILayout.BeginHorizontal();
-                bool nextVerbose = EditorGUILayout.ToggleLeft(new GUIContent("Verbose console logging",
-                    "Emits detailed step-by-step trace logs (Play Mode settle, GestureManager detection, pose timings) to the Unity Console for troubleshooting."), CrossingRigSupport.Log.Verbose);
-                if (nextVerbose != CrossingRigSupport.Log.Verbose) CrossingRigSupport.Log.Verbose = nextVerbose;
-                if (GUILayout.Button(new GUIContent("Copy diagnostics",
-                    "Copies tool version/hash, Unity/RP info, last scan summary, and recent internal logs to clipboard for bug reports."), EditorStyles.miniButton, GUILayout.Width(118)))
+                {
+                    var exBox = UI.Disclosure("Manual garment exclusions", editLayers, v => { editLayers = v; RebuildUi(); }, out var exBody,
+                        excluded.Count > 0 ? $"{excluded.Count} excluded" : null, inline: true);
+                    if (editLayers)
+                    {
+                        foreach (var r in root.GetComponentsInChildren<SkinnedMeshRenderer>(true).Where(x => x && x != body && x.sharedMesh))
+                        {
+                            var smr = r;
+                            bool auto = skipAnatomy && LayerFilter.AutoSkip(smr.name);
+                            bool inc = !auto && !excluded.Contains(smr);
+                            var t = UI.Check(auto ? $"{smr.name} (auto-skipped anatomy)" : smr.name, inc, nextInc =>
+                            {
+                                if (nextInc) excluded.Remove(smr);
+                                else if (!excluded.Contains(smr)) excluded.Add(smr);
+                                SaveAvatarPrefs(); ResetScan(); RebuildUi();
+                            });
+                            t.SetEnabled(!auto);
+                            exBody.Add(t);
+                        }
+                        if (excluded.Count > 0)
+                        {
+                            var clr = UI.Btn("Clear manual exclusions", () => { excluded.Clear(); SaveAvatarPrefs(); ResetScan(); RebuildUi(); }, UI.BtnVariant.Secondary, "Re-include all manually excluded garment renderers.", 22f, 11f);
+                            clr.style.marginTop = 4f;
+                            exBody.Add(clr);
+                        }
+                    }
+                    advBody.Add(exBox);
+                }
+
+                // Merged submesh compare (single-renderer avatars)
+                if (body && body.sharedMesh && body.sharedMesh.subMeshCount > 1)
+                {
+                    advBody.Add(UI.Check("Compare two submeshes on the same Body renderer", merged, v => { merged = v; ResetScan(); RebuildUi(); }));
+                    if (merged)
+                    {
+                        var slotChoices = Enumerable.Range(0, body.sharedMesh.subMeshCount)
+                            .Select(s => $"[{s}] {(s < body.sharedMaterials.Length && body.sharedMaterials[s] ? body.sharedMaterials[s].name : "Submesh " + s)}").ToList();
+                        referenceSlot = Mathf.Clamp(referenceSlot, 0, slotChoices.Count - 1);
+                        layerSlot = Mathf.Clamp(layerSlot, 0, slotChoices.Count - 1);
+                        var refPop = new PopupField<string>(slotChoices, referenceSlot);
+                        UI.StyleField(refPop);
+                        refPop.RegisterValueChangedCallback(ev => { referenceSlot = refPop.index; ResetScan(); });
+                        var layPop = new PopupField<string>(slotChoices, layerSlot);
+                        UI.StyleField(layPop);
+                        layPop.RegisterValueChangedCallback(ev => { layerSlot = layPop.index; ResetScan(); });
+                        advBody.Add(UI.LabeledRow("Body slot", refPop, 100f));
+                        advBody.Add(UI.LabeledRow("Garment slot", layPop, 100f));
+                    }
+                }
+
+                // Diagnostics & tips
+                advBody.Add(UI.Divider(8f));
+                var diagRow = UI.Row(6f, true, Align.Center);
+                diagRow.Add(UI.Check("Verbose console logs", CrossingRigSupport.Log.Verbose, v => CrossingRigSupport.Log.Verbose = v));
+                var flex = new VisualElement(); flex.style.flexGrow = 1;
+                diagRow.Add(flex);
+                diagRow.Add(UI.Btn("Copy Diagnostics", () =>
                 {
                     EditorGUIUtility.systemCopyBuffer = CrossingRigSupport.Log.BuildDiagnostics(CrossingReport.CurrentData);
                     ShowNotification(new GUIContent("Copied diagnostics to clipboard"));
-                }
-                EditorGUILayout.EndHorizontal();
-                using (new EditorGUI.DisabledScope(!root || !body || EditorApplication.isCompiling))
-                {
-                    if(!EditorApplication.isPlaying)
-                    {
-                        EditorGUILayout.BeginHorizontal();
-                        if(GUILayout.Button(new GUIContent("Quick", "Immediate Edit Mode scan on the current pose only (fastest)."))) Preset(CrossingScan.Suite.Current,0);
-                        if(GUILayout.Button(new GUIContent("Full", "Edit Mode scan across Core VRChat poses + up to 8 menu states."))) Preset(CrossingScan.Suite.Core,8);
-                        if(GUILayout.Button(new GUIContent("Pre-upload", "Thorough Edit Mode scan across Extended poses + up to 16 menu states."))) Preset(CrossingScan.Suite.Extended,16);
-                        EditorGUILayout.EndHorizontal();
-                        if(sampleMenu || shape>=0)
-                            EditorGUILayout.LabelField($"Up to {budget} extra samples" + (shape>=0 ? " including isolated stress tests" : " from the menu"),EditorStyles.miniLabel);
-                    }
-                    if (GUILayout.Button(new GUIContent(
-                        EditorApplication.isPlaying ? "Scan live frame" : scan==null ? "Scan Edit Mode settings" : "Recheck Edit Mode settings",
-                        EditorApplication.isPlaying ? "Measures the exact live Play Mode frame without changing poses or parameters." : "Runs an Edit Mode scan using the settings configured above."), GUILayout.Height(26)))
-                    {
-                        if(EditorApplication.isPlaying) suite=CrossingScan.Suite.Current;
-                        Run();
-                    }
-                }
-                EditorGUI.EndDisabledGroup();
+                }, UI.BtnVariant.Secondary, "Copy tool version, Unity/RP info, and recent logs for bug reports.", 24f, 11f));
+                advBody.Add(diagRow);
             }
-            if (!string.IsNullOrWhiteSpace(message)) EditorGUILayout.HelpBox(message, MessageType.Warning);
-            if (scan != null && root && body) DrawReport();
-            EditorGUILayout.EndScrollView();
+            scroll.Add(adv);
+
+            // Compact collapsible tips (no giant wall of helpbox noise by default!)
+            var tips = UI.Disclosure("Multi-Run & Caching Notes", showTips, v => { showTips = v; RebuildUi(); }, out var tipsBody);
+            if (showTips)
+            {
+                tipsBody.Add(UI.Subtle("• First Play Mode run warms shader/NDMF/optimizer caches and builds BVHs; Rescans reuse unchanged geometry automatically."));
+                tipsBody.Add(UI.Subtle("• Singles and 2-way toggle combos are auto-swept; to test a specific 3+ stacked outfit combo, enable it in Play Mode and Rescan."));
+                tipsBody.Add(UI.Subtle("• Before/after diffing: click Save Baseline in Review, edit your avatar, then press R to Rescan."));
+            }
+            scroll.Add(tips);
+        }
+
+        void PickAvatarFromScene()
+        {
+            var avis = UnityEngine.Object.FindObjectsOfType<VRC.SDK3.Avatars.Components.VRCAvatarDescriptor>();
+            if (avis.Length == 0)
+            {
+                EditorUtility.DisplayDialog("No Avatar Found", "No VRCAvatarDescriptor was found in the open scene. Drag your avatar prefab into the scene first.", "OK");
+                return;
+            }
+            if (avis.Length == 1)
+            {
+                SelectAvatarRoot(avis[0].gameObject);
+                return;
+            }
+            var menu = new GenericMenu();
+            foreach (var a in avis)
+            {
+                var go = a.gameObject;
+                menu.AddItem(new GUIContent(go.name + (go.activeInHierarchy ? "" : " (inactive)")), go == root, () => SelectAvatarRoot(go));
+            }
+            menu.ShowAsContext();
+        }
+
+        void SelectAvatarRoot(GameObject go)
+        {
+            root = go;
+            body = root ? CrossingRigSupport.FindBaseBodyRenderer(root) : null;
+            layer = null; excluded.Clear(); extraBodies.Clear(); excludedRefSlots.Clear();
+            options.Cache.Clear(); options.LastPairs.Clear(); merged = false; shape = -1;
+            LoadAvatarPrefs(); ResetScan(); RebuildUi();
         }
 
         void ApplyRecommendedPreset()
         {
             ResetScan();
-            filtered = true;
-            skipAnatomy = true;
-            includeRigidProps = true;
-            physBoneGravity = false;
-            checkNearMiss = false;
-            nearMissMm = 0.05f;
-            extendedPlay = true;
-            sweepPlayStates = true;
-            sweepAllMenuStates = true;
-            settleFrames = 60;
-            suite = CrossingScan.Suite.Core;
-            budget = 24;
-            ShowNotification(new GUIContent("Applied Recommended preset"));
+            filtered = true; skipAnatomy = true; includeRigidProps = true;
+            physBoneGravity = false; checkNearMiss = false; nearMissMm = 0.05f;
+            extendedPlay = true; sweepPlayStates = true; sweepAllMenuStates = true;
+            settleFrames = 60; suite = CrossingScan.Suite.Core; budget = 24;
             SaveInspectorPrefs();
+            ShowNotification(new GUIContent("Applied Recommended preset"));
         }
 
         void ApplyQuickEditPreset()
         {
             ResetScan();
-            filtered = true;
-            skipAnatomy = true;
-            includeRigidProps = true;
-            physBoneGravity = false;
-            checkNearMiss = false;
-            sampleMenu = false;
+            filtered = true; skipAnatomy = true; includeRigidProps = true;
+            physBoneGravity = false; checkNearMiss = false; sampleMenu = false;
             suite = CrossingScan.Suite.Core;
             SaveInspectorPrefs();
             ShowNotification(new GUIContent("Applied Quick Edit preset"));
@@ -592,281 +1002,88 @@ namespace VRChatTools.Crossings
         void ApplyStrictPreset()
         {
             ResetScan();
-            filtered = true;
-            skipAnatomy = true;
-            checkNearMiss = true;
-            nearMissMm = 0.05f;
-            includeRigidProps = true;
-            physBoneGravity = true;
-            extendedPlay = true;
-            sweepPlayStates = true;
-            sweepAllMenuStates = false;
-            settleFrames = 60;
-            suite = CrossingScan.Suite.Extended;
-            sampleMenu = true;
-            budget = 16;
+            filtered = true; skipAnatomy = true; checkNearMiss = true; nearMissMm = 0.05f;
+            includeRigidProps = true; physBoneGravity = true;
+            extendedPlay = true; sweepPlayStates = true; sweepAllMenuStates = false;
+            settleFrames = 60; suite = CrossingScan.Suite.Extended; sampleMenu = true; budget = 16;
             SaveInspectorPrefs();
             ShowNotification(new GUIContent("Applied Strict Pre-Upload preset"));
         }
 
-        void Preset(CrossingScan.Suite mode,int cap)
-        {
-            ResetScan();
-            suite=mode;
-            sampleMenu=cap>0;
-            if(cap>0) budget=cap;
-            shape=-1;
-            Run();
-        }
-
-        void DrawOptions()
-        {
-            advanced=EditorGUILayout.Foldout(advanced,"State sampling and merged meshes",true);
-            if(advanced)
-            {
-                EditorGUI.BeginChangeCheck();
-                if(!EditorApplication.isPlaying)
-                {
-                    sampleMenu=EditorGUILayout.ToggleLeft("Sample menu controls on isolated copies",sampleMenu);
-                    if(body && body.sharedMesh)
-                    {
-                        var mesh=body.sharedMesh;
-                        var names=new string[mesh.blendShapeCount+1];
-                        names[0]="Off";
-                        for(int i=0;i<mesh.blendShapeCount;i++) names[i+1]=mesh.GetBlendShapeName(i);
-                        shape=EditorGUILayout.Popup("Stress one shape",Mathf.Clamp(shape+1,0,names.Length-1),names)-1;
-                    }
-                    if(shape>=0 || sampleMenu) budget=EditorGUILayout.IntSlider("Extra state budget",budget,1,64);
-                }
-                merged=EditorGUILayout.ToggleLeft("Compare two submeshes on reference",merged);
-                if(merged)
-                {
-                    referenceSlot=EditorGUILayout.IntField("Reference slot",referenceSlot);
-                    layerSlot=EditorGUILayout.IntField("Layer slot",layerSlot);
-                    referenceSlot=Mathf.Max(0,referenceSlot);
-                    EditorGUILayout.LabelField("Zero-based slots. Shared-vertex neighbors are ignored.",EditorStyles.wordWrappedMiniLabel);
-                }
-                if(EditorGUI.EndChangeCheck()) ResetScan();
-            }
-            showBuild=EditorGUILayout.Foldout(showBuild,"SDK snapshot",true);
-            if(!showBuild) return;
-            EditorGUILayout.HelpBox("Optional. Observe the next SDK preprocess callback for any avatar, including previews. Records a late geometry report without starting a build. Later changes are possible.",MessageType.Info);
-            bool armed=CrossingBuildCapture.Armed;
-            if (EditorGUILayout.ToggleLeft("Capture next SDK pass once",armed)!=armed) CrossingBuildCapture.Armed=!armed;
-            var summary=CrossingBuildCapture.Summary;
-            if(!string.IsNullOrEmpty(summary))
-            {
-                EditorGUILayout.LabelField(string.Join("\n",summary.Split('\n').Take(2)),EditorStyles.wordWrappedLabel);
-                if(GUILayout.Button("Copy last SDK report")) EditorGUIUtility.systemCopyBuffer=summary;
-            }
-        }
-
-        void DrawLayerChoices()
-        {
-            editLayers = EditorGUILayout.Foldout(editLayers, "Included layers (" + excluded.Count + " manual exclusions)", true);
-            if (!editLayers) return;
-            EditorGUILayout.LabelField("Uncheck to exclude. Assign a specific Layer above to bypass exclusions.", EditorStyles.wordWrappedMiniLabel);
-            foreach (var r in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
-            {
-                if (r == body) continue;
-                bool auto = skipAnatomy && LayerFilter.AutoSkip(r.name);
-                bool included = !excluded.Contains(r);
-                using (new EditorGUI.DisabledScope(auto))
-                {
-                    string path = AnimationUtility.CalculateTransformPath(r.transform, root.transform);
-                    bool next = EditorGUILayout.ToggleLeft(new GUIContent(r.name + (auto ? " (auto skipped)" : ""), path), !auto && included);
-                    if (auto || next == included) continue;
-                    if (next) excluded.Remove(r);
-                    else excluded.Add(r);
-                    SaveAvatarPrefs();
-                    ResetScan();
-                }
-            }
-            if (excluded.Count > 0 && GUILayout.Button("Clear manual exclusions"))
-            {
-                excluded.Clear();
-                SaveAvatarPrefs();
-                ResetScan();
-            }
-        }
-
         void Recheck()
         {
-            options.Focus=selected;
+            if (selected == null) return;
+            options.Focus = selected;
             try
             {
-                var check=CrossingScan.Run(root,body,layer,suite,filtered,skipAnatomy,excluded,options);
-                var ids=new System.Collections.Generic.HashSet<int>(selected.BodyVertices);
-                var found=check.Results.Where(x=>x.BodyRendererIndex==selected.BodyRendererIndex && x.BodyVertices.Any(ids.Contains)).ToArray();
-                recheck=found.Length==0 ? "No crossing on the selected faces. Original snapshot retained." :
-                    $"Still crossing here. {found.Sum(x=>x.LengthMm):F2} mm seam in {check.Milliseconds} ms. Original snapshot retained.";
+                var check = CrossingScan.Run(root, body, layer, suite, filtered, skipAnatomy, excluded, options);
+                var ids = new HashSet<int>(selected.BodyVertices);
+                var found = check.Results.Where(x => x.BodyRendererIndex == selected.BodyRendererIndex && x.BodyVertices.Any(ids.Contains)).ToArray();
+                recheck = found.Length == 0 ? "No crossing on the selected faces. Original snapshot retained."
+                    : $"Still crossing here ({found.Sum(x => x.LengthMm):F2} mm seam in {check.Milliseconds} ms).";
             }
-            catch(OperationCanceledException) { recheck="Recheck canceled."; }
-            catch(Exception ex) { recheck="Recheck unavailable. "+ex.GetBaseException().Message; }
-            finally { options.Focus=null; }
+            catch (OperationCanceledException) { recheck = "Recheck canceled."; }
+            catch (Exception ex) { recheck = "Recheck unavailable: " + ex.GetBaseException().Message; }
+            finally { options.Focus = null; }
+            RebuildUi();
         }
 
         bool MatchesView(CrossingScan.Region occurrence) =>
             (showContacts || !occurrence.Contact) &&
-            CrossingIndex.Accept(occurrence.Visibility,externalOnly,includeUncertain) &&
+            CrossingIndex.Accept(occurrence.Visibility, externalOnly, includeUncertain) &&
             (string.IsNullOrEmpty(search) ||
-                (occurrence.Path+" "+occurrence.Pose+" "+CrossingReport.PoseName(occurrence.Pose)+" "+occurrence.Bone+" "+CrossingReport.Friendly(occurrence.Bone,true)+" "+occurrence.Evidence)
-                    .IndexOf(search,StringComparison.OrdinalIgnoreCase)>=0);
+                (occurrence.Path + " " + occurrence.Pose + " " + CrossingReport.PoseName(occurrence.Pose) + " " + occurrence.Bone + " " + CrossingReport.Friendly(occurrence.Bone, true) + " " + occurrence.Evidence)
+                    .IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0);
 
-        // Show the best matching pose, even if the longest seam is hidden in another state.
-        CrossingScan.Region[] VisibleRows() => scan.Results
-            .Select(site=>site.Occurrences.Where(MatchesView).OrderByDescending(x=>x.Visibility).ThenByDescending(x=>x.DepthMm).FirstOrDefault())
-            .Where(x=>x!=null).ToArray();
+        CrossingScan.Region[] VisibleRows() => scan == null ? Array.Empty<CrossingScan.Region>() : scan.Results
+            .Select(site => site.Occurrences.Where(MatchesView).OrderByDescending(x => x.Visibility).ThenByDescending(x => x.DepthMm).FirstOrDefault())
+            .Where(x => x != null).ToArray();
 
-        void DrawReport()
-        {
-            EditorGUILayout.Space();
-            int contacts=scan.Results.Count(r=>r.Contact);
-            EditorGUILayout.LabelField($"{scan.Results.Count-contacts} review sites   /   {scan.Pairs} pairs   /   {scan.Milliseconds} ms", EditorStyles.boldLabel);
-            EditorGUILayout.LabelField($"{scan.Source}   ·   {scan.Excluded} excluded   ·   {scan.Skipped} skipped   ·   {scan.Reused} indices reused",EditorStyles.wordWrappedMiniLabel);
-            if(scan.ReusedPairs>0) EditorGUILayout.LabelField($"{scan.ReusedPairs} unchanged pairs reused",EditorStyles.miniLabel);
-            if(delta!=null) EditorGUILayout.LabelField(delta,EditorStyles.miniLabel);
-            if(!scan.Filtered) EditorGUILayout.HelpBox("Raw triangles include discarded surfaces. Visibility stays uncertain until material filtering is enabled.",MessageType.Info);
-            if(scan.Partial) EditorGUILayout.HelpBox($"Incomplete: {scan.Unverified} coverage gaps. Expand Coverage.",MessageType.Warning);
-            EditorGUI.BeginChangeCheck();
-            int visibilityMode=EditorGUILayout.Popup("Visibility",externalOnly ? (includeUncertain ? 1 : 0) : 2,
-                new[]{"Likely external only","External + uncertain","All visibility levels"});
-            externalOnly=visibilityMode!=2;
-            includeUncertain=visibilityMode!=0;
-            if(contacts>0) showContacts=EditorGUILayout.ToggleLeft($"Show {contacts} likely incidental contacts",showContacts);
-            if(EditorGUI.EndChangeCheck()) listScroll=Vector2.zero;
-            EditorGUILayout.HelpBox(scan.Results.Count == 0 ?
-                "No transverse crossings found in tested triangles. Enclosed surfaces, tangent contact and skipped meshes can still clip." :
-                "Visibility is estimated from sampled rays. Transparency, shader effects and untested angles can change what is visible.",
-                scan.Skipped > 0 ? MessageType.Warning : MessageType.Info);
-            EditorGUILayout.BeginHorizontal();
-            coverage = EditorGUILayout.Foldout(coverage,"Coverage",true);
-            if (GUILayout.Button("Copy filtered", EditorStyles.miniButton, GUILayout.Width(100))) CopyReport();
-            EditorGUILayout.EndHorizontal();
-            if (coverage)
-                foreach (var row in scan.Coverage) EditorGUILayout.LabelField(row, EditorStyles.wordWrappedMiniLabel);
-            if (scan.Results.Count == 0) return;
-            EditorGUI.BeginChangeCheck();
-            search = EditorGUILayout.TextField(search,EditorStyles.toolbarSearchField);
-            if(EditorGUI.EndChangeCheck()) listScroll=Vector2.zero;
-            var rows=VisibleRows().ToList();
-            if(selected!=null && !MatchesView(selected)) Select(rows.FirstOrDefault(r=>r.Occurrences==selected.Occurrences) ?? rows.FirstOrDefault());
-            else if(selected==null && rows.Count!=0) Select(rows[0]);
-            EditorGUILayout.BeginHorizontal();
-            EditorGUILayout.LabelField($"Showing {rows.Count} of {scan.Results.Count} sites   /   {rows.Count(x=>!x.Contact && x.OpenRay)} likely external",EditorStyles.miniLabel);
-            if(GUILayout.Button("Show all",EditorStyles.miniButton,GUILayout.Width(68)))
-            {
-                externalOnly=false; includeUncertain=true; showContacts=true; search=""; listScroll=Vector2.zero;
-                Repaint();
-            }
-            EditorGUILayout.EndHorizontal();
-            if (selected == null) { EditorGUILayout.LabelField("All sites hidden by filters or search."); return; }
-            // Only render visible rows, even for densely intersecting meshes.
-            const float height = 23;
-            var viewport = GUILayoutUtility.GetRect(1,Mathf.Min(6,rows.Count)*height,GUILayout.ExpandWidth(true));
-            float width = Mathf.Max(1,viewport.width-18);
-            listScroll = GUI.BeginScrollView(viewport,listScroll,new Rect(0,0,width,height*rows.Count));
-            int first = Mathf.Max(0,(int)(listScroll.y/height));
-            for (int i=first; i<Math.Min(first+8,rows.Count); i++)
-            {
-                var r = rows[i];
-                var box = new Rect(0,i*height,width,height-1);
-                if (r.Occurrences == selected.Occurrences) EditorGUI.DrawRect(box,new Color(.1f,.46f,.66f,.45f));
-                string dTxt = r.DepthMm > 0 ? $"{r.DepthMm:F1} mm" : "—";
-                var label = $"{r.Evidence}   {r.Occurrences.Count}x   {r.Bone}   #{r.RendererIndex}  {(r.Renderer ? r.Renderer.name : "Removed")}   {dTxt} · {r.LengthMm:F1} mm seam";
-                if (GUI.Button(box,new GUIContent(label,r.Path),EditorStyles.label)) Select(r);
-            }
-            GUI.EndScrollView();
-            var variants=selected.Occurrences.Where(MatchesView).ToList();
-            if(selected.Occurrences.Any(x=>x.OpenRay) && selected.Occurrences.Any(x=>x.Visibility==CrossingIndex.Exposure.Blocked))
-                EditorGUILayout.LabelField("Visibility changes across states. Show all to compare.",EditorStyles.wordWrappedMiniLabel);
-            int current=variants.IndexOf(selected);
-            int next=EditorGUILayout.Popup("Replay snapshot",current,variants.Select(x=>x.Pose).ToArray());
-            if(next!=current) Select(variants[next]);
-            EditorGUILayout.LabelField(selected.Path + "  /  " + selected.Bone + "  /  " + selected.Pose, EditorStyles.wordWrappedLabel);
-            string depth=selected.DepthMm>0 ? $"{selected.DepthMm:F3} mm local depth" : "No depth sample";
-            EditorGUILayout.LabelField($"{selected.Evidence}   ·   {depth}   ·   {selected.LengthMm:F2} mm seam",EditorStyles.wordWrappedLabel);
-            if(selected.State.StartsWith("Stress",StringComparison.Ordinal)) EditorGUILayout.HelpBox("Artificial stress state. Runtime reachability unknown.",MessageType.Warning);
-            else if(selected.State.Length>0) EditorGUILayout.LabelField("Simulated controller state. Verify on the live avatar.",EditorStyles.miniLabel);
-            viewMode=GUILayout.Toolbar(viewMode,new[]{"Isolated","Depth","Seam only"});
-            EditorGUILayout.BeginHorizontal();
-            if (GUILayout.Button("Copy vertex IDs",EditorStyles.miniButton))
-            {
-                EditorGUIUtility.systemCopyBuffer = $"{selected.Path} / {selected.Pose} / {selected.Bone}\nReference: {string.Join(",",selected.BodyVertices)}\nLayer: {string.Join(",",selected.LayerVertices)}";
-                ShowNotification(new GUIContent("Copied vertex IDs to clipboard"));
-            }
-            showBody = GUILayout.Toggle(showBody,"Body",EditorStyles.miniButton);
-            showLayer = GUILayout.Toggle(showLayer,"Layer",EditorStyles.miniButton);
-            if (GUILayout.Button("Reset view",EditorStyles.miniButton)) Select(selected);
-            EditorGUILayout.EndHorizontal();
-            DrawPatch(GUILayoutUtility.GetRect(1,245,GUILayout.ExpandWidth(true)));
-            EditorGUILayout.LabelField("Cyan body  ·  Pink layer  ·  Gold crossing     |     Drag to orbit, wheel to zoom",EditorStyles.wordWrappedMiniLabel);
-            EditorGUILayout.BeginHorizontal();
-            EditorGUI.BeginChangeCheck();
-            overlay = GUILayout.Toggle(overlay,"Scene overlay");
-            if (EditorGUI.EndChangeCheck()) SceneView.RepaintAll();
-            if (GUILayout.Button("Frame source")) Frame();
-            if (GUILayout.Button("Recheck site")) Recheck();
-            if (GUILayout.Button("Select layer") && selected.Renderer)
-            {
-                Selection.activeObject = selected.Renderer.gameObject;
-                EditorGUIUtility.PingObject(selected.Renderer);
-            }
-            EditorGUILayout.EndHorizontal();
-            if(recheck!=null) EditorGUILayout.HelpBox(recheck,MessageType.Info);
-            EditorGUILayout.LabelField("Scene lines map to the body at scan start. Rescan after animation, mesh or outfit changes.",EditorStyles.wordWrappedMiniLabel);
-        }
-
-        void DrawPatch(Rect rect)
+        internal void DrawPatchGui(Rect rect)
         {
             var e = Event.current;
             if (rect.Contains(e.mousePosition))
             {
-                if (e.type == EventType.MouseDrag && e.button == 0)
-                { orbit += e.delta; e.Use(); Repaint(); }
-                else if (e.type == EventType.ScrollWheel)
-                { zoom = Mathf.Clamp(zoom*Mathf.Exp(-e.delta.y*.08f),.15f,20); e.Use(); Repaint(); }
+                if (e.type == EventType.MouseDrag && e.button == 0) { orbit += e.delta; e.Use(); Repaint(); }
+                else if (e.type == EventType.ScrollWheel) { zoom = Mathf.Clamp(zoom * Mathf.Exp(-e.delta.y * .08f), .15f, 20f); e.Use(); Repaint(); }
             }
             if (e.type != EventType.Repaint) return;
-            EditorGUI.DrawRect(rect,new Color(.046f,.065f,.093f));
-            if (selected == null || selected.Cuts == null || selected.Cuts.Count == 0) return;
-            var bounds = new Bounds(selected.Cuts[0].Start,Vector3.zero);
+            EditorGUI.DrawRect(rect, new Color(.06f, .08f, .11f));
+            if (selected == null || selected.Cuts == null || selected.Cuts.Count == 0 || scan == null) return;
+            var bounds = new Bounds(selected.Cuts[0].Start, Vector3.zero);
             foreach (var c in selected.Cuts) { bounds.Encapsulate(c.Start); bounds.Encapsulate(c.End); }
-            float factor = .39f*Mathf.Min(rect.width,rect.height)*zoom/Mathf.Max(.001f*scan.Scale,bounds.extents.magnitude);
-            var rotation = Quaternion.Euler(orbit.y,orbit.x,0)*Quaternion.FromToRotation(selected.Cuts[0].Body.Normal,Vector3.forward);
+            float factor = .39f * Mathf.Min(rect.width, rect.height) * zoom / Mathf.Max(.001f * scan.Scale, bounds.extents.magnitude);
+            var rotation = Quaternion.Euler(orbit.y, orbit.x, 0) * Quaternion.FromToRotation(selected.Cuts[0].Body.Normal, Vector3.forward);
             Vector3 Project(Vector3 p)
             {
-                var d = rotation*(p-bounds.center)*factor;
-                return new Vector3(rect.width*.5f+d.x,rect.height*.5f-d.y,0);
+                var d = rotation * (p - bounds.center) * factor;
+                return new Vector3(rect.width * .5f + d.x, rect.height * .5f - d.y, 0);
             }
             void Outline(CrossingIndex.Face face)
             {
                 var a = Project(face.A);
-                Handles.DrawAAPolyLine(1.5f,a,Project(face.B),Project(face.C),a);
+                Handles.DrawAAPolyLine(1.5f, a, Project(face.B), Project(face.C), a);
             }
             GUI.BeginGroup(rect);
             using (new Handles.DrawingScope(Skin))
             {
-                if (showBody && viewMode!=2) foreach (var c in selected.Cuts) Outline(c.Body);
+                if (showBody) foreach (var c in selected.Cuts) Outline(c.Body);
                 Handles.color = Cloth;
-                if (showLayer && viewMode!=2) foreach (var c in selected.Cuts) Outline(c.Layer);
+                if (showLayer) foreach (var c in selected.Cuts) Outline(c.Layer);
                 Handles.color = Seam;
                 foreach (var c in selected.Cuts)
-                {
-                    if(viewMode==1) Handles.color=Color.Lerp(Seam,Color.red,CrossingIndex.Depth(c,selected.Winding)/Mathf.Max(.001f,selected.DepthMm));
-                    Handles.DrawAAPolyLine(4,Project(c.Start),Project(c.End));
-                }
+                    Handles.DrawAAPolyLine(4, Project(c.Start), Project(c.End));
             }
-            GUI.Label(new Rect(8,5,260,20),$"{selected.Cuts.Count} segments   /   {selected.LengthMm:F2} mm");
+            GUI.Label(new Rect(8, 5, 260, 20), $"{selected.Cuts.Count} segments  /  {selected.LengthMm:F2} mm");
             GUI.EndGroup();
         }
 
         void Frame()
         {
-            if (selected == null || selected.SourceLines == null || selected.SourceLines.Length == 0 || !root) return;
-            var bounds = new Bounds(root.transform.TransformPoint(selected.SourceLines[0]),Vector3.zero);
+            if (selected == null || selected.SourceLines == null || selected.SourceLines.Length == 0 || !root || scan == null) return;
+            var bounds = new Bounds(root.transform.TransformPoint(selected.SourceLines[0]), Vector3.zero);
             foreach (var p in selected.SourceLines) bounds.Encapsulate(root.transform.TransformPoint(p));
-            bounds.Expand(.045f*scan.Scale);
+            bounds.Expand(.045f * scan.Scale);
             var scene = SceneView.lastActiveSceneView;
             if (!scene) return;
             if (selected.ViewDir.sqrMagnitude > 1e-4f)
@@ -885,31 +1102,13 @@ namespace VRChatTools.Crossings
             var previous = Handles.zTest;
             try
             {
-                using (new Handles.DrawingScope(Seam,root.transform.localToWorldMatrix))
+                using (new Handles.DrawingScope(Seam, root.transform.localToWorldMatrix))
                 {
                     Handles.zTest = CompareFunction.Always;
                     Handles.DrawLines(selected.SourceLines);
                 }
             }
             finally { Handles.zTest = previous; }
-        }
-
-        void CopyReport()
-        {
-            var text = new StringBuilder();
-            text.AppendLine($"{root.name} / {body.name} / {scan.Mode} / material filters {scan.Filtered}");
-            text.AppendLine("Current visibility, contact and search filters. Visibility is a geometry estimate.");
-            text.AppendLine("Site | State | Renderer | Path | Bone | Evidence | Sample depth mm (0 = unavailable) | Segments | Seam mm");
-            int i=0;
-            foreach (var site in scan.Results)
-            {
-                i++;
-                foreach(var r in site.Occurrences.Where(MatchesView))
-                    text.AppendLine(FormattableString.Invariant($"{i} | {r.Pose} | {r.RendererIndex} | {r.Path} | {r.Bone} | {r.Evidence} | {r.DepthMm:F4} | {r.Cuts.Count} | {r.LengthMm:F4}"));
-            }
-            text.AppendLine("Coverage");
-            foreach (var line in scan.Coverage) text.AppendLine(line);
-            EditorGUIUtility.systemCopyBuffer = text.ToString();
         }
     }
 }

@@ -15,43 +15,49 @@ Stop uploading to VRChat only to discover your leg pokes through your skirt when
 
 **Requirements:** Unity `2022.3` + VRChat Avatars SDK `3.5.0` or newer.
 
-### Option 1 — `.unitypackage` (Easiest)
-1. Download **`UnityAvatarClippingUtility-v1.0.0.unitypackage`** from the [Releases](https://github.com/FPSLynxxx/UnityAvatarClippingUtility/releases) page.
+### Option 1 — VRChat Creator Companion (VCC) / ALCOM (Recommended)
+1. Open the **[VPM Repository Page](https://fpslynxxx.github.io/UnityAvatarClippingUtility/)** and click **Add to VCC / ALCOM** *(or manually add `https://fpslynxxx.github.io/UnityAvatarClippingUtility/index.json` in Settings → Packages → Add Repository)*.
+2. Add **Unity Avatar Clipping Utility (VRChat SDK3)** to your avatar project for automatic future updates.
+
+### Option 2 — `.unitypackage` (Manual Install)
+1. Download **`UnityAvatarClippingUtility-v1.1.0.unitypackage`** from the [Releases](https://github.com/FPSLynxxx/UnityAvatarClippingUtility/releases) page.
 2. Drag and drop it into your Unity Project window (or use `Assets -> Import Package -> Custom Package...`) and click **Import**.
 3. Everything installs cleanly into `Assets/UnityAvatarClippingUtility/Editor/`.
 
-### Option 2 — Unity Package Manager (Local / Git)
+### Option 3 — Unity Package Manager (Local Disk)
 - Copy this folder into `Packages/com.lynx.unity-avatar-clipping-utility/`, or open **Window → Package Manager → `+` → Add package from disk...** and pick `package.json`.
 
 **Updating or Removing:**
-- **Update:** Import the new `.unitypackage` in Edit Mode — your saved settings and ignored spots stay intact. *(Don't install both `.unitypackage` and UPM at the same time.)*
-- **Uninstall:** Delete `Assets/UnityAvatarClippingUtility/` (or remove the package). Zero components are ever added to your avatars, so removing it leaves zero missing-script warnings.
+- **Update:** Click **Update** in VCC/ALCOM, or import the new `.unitypackage` in Edit Mode — your saved settings and ignored spots stay intact. *(Don't install both `.unitypackage` and VPM/UPM at the same time.)*
+- **Uninstall:** Remove the package in VCC/ALCOM (or delete `Assets/UnityAvatarClippingUtility/`). Zero components are ever added to your avatars, so removing it leaves zero missing-script warnings.
 
 ---
 
 ## Quick Start
 
-1. Open **`Tools -> Avatar Clipping Utility -> Clipping Check`**.
-   - Your active scene **Avatar**, **Body mesh**, and recommended defaults are picked automatically.
-   - *Optional:* Open **`Body submeshes`** to uncheck intentional poke-throughs like nails or piercings on `Body` (saved automatically per avatar).
-2. Click **`Enter Play Mode & run poses`**.
+1. Open **`Tools -> Avatar Clipping Utility -> Clipping Check`** (opens the unified 3-tab **`Avatar Clipping Utility`** workbench — with a **Dark / Light** theme toggle in the top bar).
+   - **Step 1:** Your active scene **Avatar**, **Body mesh**, and recommended defaults are picked automatically.
+   - *Optional:* Expand **`Body submeshes`** to uncheck intentional poke-throughs like nails or piercings on `Body` (saved automatically per avatar).
+2. **Step 2:** Click **`Enter Play Mode & Run Poses`**.
    - Unity enters Play Mode so VRCFury, Modular Avatar, and `d4rkAvatarOptimizer` build your real upload avatar.
-   - The tool tests up to 20 VRChat poses (standing, walking, sprinting, crouching, sitting, kneeling, prone, arm reaches) and sweeps your menu outfit toggles & radial sliders, then restores every parameter cleanly.
-   - When finished, Unity switches straight to **Scene View** and opens **`Clipping Review`**.
-3. Review & fix in **`Clipping Review`** (`Tools -> Avatar Clipping Utility -> Clipping Review`):
-   - Click **`1. Spawn poses in Scene`** to lay out static posed copies side-by-side in Scene View.
-   - Click **`2. Start review`** (or click any colored ring in Scene View) to step through each spot one pose at a time. The camera automatically frames the spot from the **outside** so you can actually see it.
-   - Switch between **`Real mats | High-contrast (H) | X-Ray`** to inspect tight clearance.
-   - Click **`Blender`** to copy a ready-to-run Blender script that highlights those exact garment vertices for quick sculpting or weight-paint fixes.
-   - Press **`I`** to mute intentional spots (saved per avatar) — or export a shareable **`HTML`** report with before/after thumbnails.
+   - The tool tests up to 20 VRChat poses (standing, walking, sprinting, crouching, sitting, kneeling, prone, arm reaches) and sweeps your menu outfit toggles & radial sliders, isolating the exact offending toggle(s) when a multi-toggle combo causes clipping, then restores every parameter cleanly.
+   - When finished, Unity switches straight to **Scene View** and opens **`2. Review`**.
+3. **Step 3 — Review & Fix** (`2. Review` tab, or `Tools -> Avatar Clipping Utility -> Clipping Review`):
+   - Use the pinned top exposure switcher (**`External` · `Unsure` · `Internal` · `Contacts`**) to jump straight to what you want to inspect.
+   - Click **`Spawn Poses in Scene`** to lay out static posed copies side-by-side in Scene View.
+   - Click any garment (or click any colored ring in Scene View) to step through spots one pose at a time. The camera automatically frames the spot from the **outside** so you can actually see it.
+   - Switch between **`Real Mats | High-Contrast (H) | X-Ray`** to inspect tight clearance.
+   - Click **`Copy Blender Script`** to copy a ready-to-run Blender script that highlights those exact garment vertices for quick sculpting or weight-paint fixes.
+   - Press **`I`** to ignore intentional spots (saved per avatar), inspect structured Coverage & Controls diagnostics in **`3. Details`**, or click **`Export HTML`** for a shareable offline HTML report with Normal | High-Contrast thumbnails, Light/Dark mode, fix check-off tracking, and 1-click Blender script copy.
 
 ---
 
 ## Handy Features for Avatar Creators
 
 - **Actually Checks What Players Can See:** Filters out hidden internal overlaps behind opaque clothing, ignores harmless cross-limb contact (like hands resting on thighs), and respects **Poiyomi UDIM discards**, **Cutout alpha masks**, **opaque vs. lace/fishnet materials**, and **`d4rkAvatarOptimizer`** merged meshes.
-- **Smart Menu Sweeping:** Tests your outfit toggles and body/clothing radial sliders first, respects mutually exclusive outfit rules, and automatically skips pure color/hue/matcap toggles and locomotion-only menus (`GoGoLoco`, emotes) that the Pose Suite already tests. *(Need to check everything anyway? Turn on **Test cosmetic and duplicate states too**.)*
-- **Plain-English Root-Cause Hints:** Tells you whether a clip is caused by a **weight-paint mismatch**, **wrong-side bone weight**, **high fabric stretch**, **tight clearance / chord sag**, or a **deep-bend body fold** (where an alpha mask works better than pushing the garment out).
+- **Smart Menu Sweeping & Exact Offending-Toggle Isolation:** Tests your outfit toggles and body/clothing radial sliders first, respects mutually exclusive outfit rules, skips pure color/hue/matcap toggles and locomotion-only menus (`GoGoLoco`, emotes) that the Pose Suite already tests, and automatically runs fast 1-leave-out isolation on multi-toggle combos so you see only the offending toggle(s). *(Need to check everything anyway? Turn on **Test cosmetic and duplicate states too**.)*
+- **Plain-English Exposure, Size & Root-Cause Hints:** Separates **Exposure** (`Confirmed External`, `Likely External`, `Unsure`, `Likely Internal`, `Contact`) from **Size** (`Major`, `Medium`, `Small`, `Grazing`) and diagnoses **weight-paint mismatch**, **wrong-side bone weight**, **high fabric stretch**, **tight clearance / chord sag**, or **deep-bend body fold**.
+- **Interactive Offline HTML Export:** Exports a self-contained single-file HTML report (Dark + Light mode, zero external dependencies) with embedded Normal | High-Contrast zoomable previews, `External / Unsure` filters, Cards & Table views, browser-saved fix check-offs, 1-click **Copy Blender Script**, and structured Garments, Poses, Coverage, and Controls tabs.
 - **1-Click Blender Vertex Selection:** Paste the copied snippet into Blender's **Scripting** workspace and hit Run — it matches the exact intersecting faces by UV and 3D rest position so you jump straight to the problem area. *(If Unity renamed a mesh, set `TARGET` at the top of the snippet to your Blender object name.)*
 - **Fast Rescans & Before/After Diffing:** Save a **Baseline** before editing your avatar, fix your weights/masks, then press **`R`** to rescan and see exactly what is **Fixed**, **Improved**, or **Remaining**.
 

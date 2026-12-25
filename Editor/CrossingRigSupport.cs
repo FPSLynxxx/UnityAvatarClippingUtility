@@ -20,8 +20,8 @@ namespace VRChatTools.Crossings
     /// </summary>
     internal static class CrossingRigSupport
     {
-        internal const string ToolVersion = "1.0.0";
-        internal const string ToolCommit = "v1.0.0";
+        internal const string ToolVersion = "1.1.0";
+        internal const string ToolCommit = "80358ad";
         internal static string VersionTag => $"v{ToolVersion} ({ToolCommit})";
 
         internal static class Log
@@ -93,7 +93,7 @@ namespace VRChatTools.Crossings
                     int open = d.rows != null ? d.rows.Where(r => !r.contact && r.visibility >= (int)CrossingIndex.Exposure.Open).Select(r => r.site).Distinct().Count() : 0;
                     int unc = d.rows != null ? d.rows.Where(r => !r.contact && r.visibility == (int)CrossingIndex.Exposure.Uncertain).Select(r => r.site).Distinct().Count() : 0;
                     sb.AppendLine($"Last Scan: {d.avatar} / {d.reference} | {d.source} ({d.suite}) | {d.time} | {d.milliseconds} ms");
-                    sb.AppendLine($"Summary: {open} likely visible, {unc} uncertain, {d.pairs} pairs, {d.gaps} gaps, {d.skipped} skipped, {d.excluded} excluded, {d.nearMisses} Z-miss");
+                    sb.AppendLine($"Summary: {open} likely external, {unc} unsure, {d.pairs} pairs, {d.gaps} gaps, {d.skipped} skipped, {d.excluded} excluded, {d.nearMisses} Z-miss");
                     if (d.coverage != null && d.coverage.Length > 0)
                     {
                         sb.AppendLine("--- Coverage (first 25) ---");

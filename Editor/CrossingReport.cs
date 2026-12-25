@@ -301,8 +301,9 @@ namespace VRChatTools.Crossings
             var snapshot=Capture(scan);
             SessionState.SetString(Key,JsonUtility.ToJson(snapshot));
             owner=sender; current=scan; last=snapshot;
-            foreach(var w in Resources.FindObjectsOfTypeAll<CrossingReport>()) w.Load(snapshot);
-            if(open) EditorApplication.delayCall+=Open;
+            foreach(var w in Resources.FindObjectsOfTypeAll<CrossingReport>())
+                if(w) w.Load(snapshot);
+            CrossingInspector.OnReportPublished(snapshot,open);
         }
 
         internal static void Detach(CrossingInspector sender)
@@ -311,15 +312,7 @@ namespace VRChatTools.Crossings
         }
 
         [MenuItem("Tools/Avatar Clipping Utility/Clipping Review", false, 11)]
-        public static void Open()
-        {
-            // Dock directly onto the Clipping Check window panel so Clipping Review replaces it in front
-            // immediately after a scan and is impossible to miss.
-            var w=GetWindow<CrossingReport>("Clipping Review",true,typeof(CrossingInspector));
-            w.Load(Last());
-            w.ShowTab();
-            w.Focus();
-        }
+        public static void Open() => CrossingInspector.OpenReviewTab();
 
         internal static Data CurrentData => Last();
 
@@ -340,8 +333,63 @@ namespace VRChatTools.Crossings
             return last;
         }
 
+        bool isHeadless;
+        internal Action<string> HeadlessNotify;
+        internal Action HeadlessChanged;
+
+        internal void InitHeadless(Action<string> onNotify, Action onChanged)
+        {
+            isHeadless = true;
+            HeadlessNotify = onNotify;
+            HeadlessChanged = onChanged;
+            SceneView.duringSceneGui -= DrawReviewScene;
+            SceneView.duringSceneGui += DrawReviewScene;
+            EditorApplication.playModeStateChanged -= OnReviewPlayModeChanged;
+            EditorApplication.playModeStateChanged += OnReviewPlayModeChanged;
+            AssemblyReloadEvents.beforeAssemblyReload -= ClearPosePreview;
+            AssemblyReloadEvents.beforeAssemblyReload += ClearPosePreview;
+            UnityEditor.SceneManagement.EditorSceneManager.sceneClosing -= OnReviewSceneClosing;
+            UnityEditor.SceneManagement.EditorSceneManager.sceneClosing += OnReviewSceneClosing;
+            UnityEditor.SceneManagement.EditorSceneManager.sceneOpening -= OnReviewSceneOpening;
+            UnityEditor.SceneManagement.EditorSceneManager.sceneOpening += OnReviewSceneOpening;
+            Load(Last());
+            SceneView.RepaintAll();
+        }
+
+        internal void CleanupHeadless()
+        {
+            SceneView.duringSceneGui -= DrawReviewScene;
+            EditorApplication.playModeStateChanged -= OnReviewPlayModeChanged;
+            AssemblyReloadEvents.beforeAssemblyReload -= ClearPosePreview;
+            UnityEditor.SceneManagement.EditorSceneManager.sceneClosing -= OnReviewSceneClosing;
+            UnityEditor.SceneManagement.EditorSceneManager.sceneOpening -= OnReviewSceneOpening;
+            ClearPosePreview();
+            HeadlessNotify = null;
+            HeadlessChanged = null;
+            SceneView.RepaintAll();
+        }
+
+        internal void LoadHeadless(Data snapshot)
+        {
+            Load(snapshot ?? Last());
+            HeadlessChanged?.Invoke();
+        }
+
+        void NotifyToast(string msg)
+        {
+            if (isHeadless) HeadlessNotify?.Invoke(msg);
+            else ShowNotification(new GUIContent(msg));
+        }
+
+        void NotifyHostChanged()
+        {
+            if (isHeadless) HeadlessChanged?.Invoke();
+            else Repaint();
+        }
+
         void OnEnable()
         {
+            if (isHeadless) return;
             minSize=new Vector2(480,410);
             titleContent=new GUIContent("Clipping Review");
             SceneView.duringSceneGui+=DrawReviewScene;
@@ -355,6 +403,7 @@ namespace VRChatTools.Crossings
 
         void OnDisable()
         {
+            if (isHeadless) { CleanupHeadless(); return; }
             SceneView.duringSceneGui-=DrawReviewScene;
             EditorApplication.playModeStateChanged-=OnReviewPlayModeChanged;
             AssemblyReloadEvents.beforeAssemblyReload-=ClearPosePreview;
@@ -396,6 +445,7 @@ namespace VRChatTools.Crossings
             if(data.skippedRenderers==null) data.skippedRenderers=Array.Empty<SkippedInfo>();
             cachedBaselineDiff=null;
             sites=data.rows.GroupBy(x=>x.site).Select(g=>g.OrderByDescending(x=>x.visibility)
+                .ThenByDescending(x=>DepthBucket(x.depth)).ThenBy(x=>ToggleTermCount(x.pose))
                 .ThenByDescending(x=>x.depth).ThenByDescending(x=>x.seam).First())
                 .OrderBy(x=>x.contact).ThenByDescending(x=>x.visibility).ThenByDescending(x=>x.depth).ToArray();
             Navigate(0);
@@ -432,49 +482,16 @@ namespace VRChatTools.Crossings
 
         void OnGUI()
         {
-            if(data==null) { EditorGUILayout.HelpBox("Run a scan in Tools -> Avatar Clipping Utility -> Clipping Check to create a report.",MessageType.Info); return; }
-            if(!details)
-            {
-                DrawReview();
-                return;
-            }
+            // Legacy docked window redirect: Clipping Review now lives inside the unified Avatar Clipping Utility workbench.
+            GUILayout.Space(16);
+            EditorGUILayout.HelpBox("Clipping Review is now built directly into the unified Avatar Clipping Utility window (Tools -> Avatar Clipping Utility).", MessageType.Info);
             GUILayout.Space(6);
-            if(GUILayout.Button("Back to clipping review",GUILayout.Height(25))) { details=false; GUIUtility.ExitGUI(); }
-            EditorGUILayout.BeginHorizontal();
-            GUILayout.Label(data.avatar+"   /   "+data.reference,EditorStyles.boldLabel);
-            if(GUILayout.Button("Export HTML",GUILayout.Width(86))) ExportHtmlWithPreviews();
-            if(GUILayout.Button("Folder",GUILayout.Width(50))) OpenReportsFolder();
-            if(GUILayout.Button(new GUIContent("Diag","Copy diagnostics & recent logs for bug reports."),GUILayout.Width(44))) { EditorGUIUtility.systemCopyBuffer=CrossingRigSupport.Log.BuildDiagnostics(data); ShowNotification(new GUIContent("Copied diagnostics to clipboard")); }
-            if(GUILayout.Button("Copy report",GUILayout.Width(84))) { EditorGUIUtility.systemCopyBuffer=TextReport(data); ShowNotification(new GUIContent("Copied report to clipboard")); }
-            EditorGUILayout.EndHorizontal();
-            GUILayout.Label($"{data.source}   ·   {data.suite}   ·   {data.time}   ·   {data.milliseconds:N0} ms   ·   {CrossingRigSupport.VersionTag}",EditorStyles.miniLabel);
-            if(data.gaps>0) EditorGUILayout.HelpBox($"Incomplete coverage ({data.gaps} gaps). See Coverage for omitted samples.",MessageType.Warning);
-            int next=GUILayout.Toolbar(tab,Tabs);
-            if(next!=tab) Navigate(next);
-            if(tab!=0)
+            if (GUILayout.Button("Open Unified Avatar Clipping Utility (Review Tab)", GUILayout.Height(34)))
             {
-                string term=EditorGUILayout.TextField(query,EditorStyles.toolbarSearchField);
-                if(term!=query) { query=term; page=selectedSite=focusSite=0; scroll=Vector2.zero; }
+                CrossingInspector.OpenReviewTab();
+                Close();
+                GUIUtility.ExitGUI();
             }
-            scroll=EditorGUILayout.BeginScrollView(scroll);
-            if(tab==0) Overview();
-            else if(tab==1) Findings();
-            else if(tab==2) PoseSummary(data.poses);
-            else if(tab==3) Summary(data.layers);
-            else if(tab==5)
-            {
-                var rows=data.coverage.Where(line=>line.StartsWith("Menu plan:") || line.StartsWith("Menu reuse") ||
-                    line.StartsWith("Play Mode auto-sweep") || line.StartsWith("Equivalent ") ||
-                    line.StartsWith("Tested control:") || line.StartsWith("Self-reset control") ||
-                    line.StartsWith("Skipped conflicting") || line.StartsWith("Cosmetic controls:") ||
-                    line.StartsWith("Skipped cosmetic") || line.StartsWith("Budget deferred:") ||
-                    line.StartsWith("Incomplete |")).ToArray();
-                EditorGUILayout.HelpBox(rows.Length==0 ? "No menu diagnostics recorded. Enable Auto-sweep in Play Mode." :
-                    "Equivalent means the sampled geometry and visibility matched an earlier state. Other outfits can change the result.",MessageType.Info);
-                foreach(var row in Page(rows.Where(Matches))) GUILayout.Label(row,EditorStyles.wordWrappedLabel);
-            }
-            else foreach(var s in Page(data.coverage.Where(Matches))) GUILayout.Label(s,EditorStyles.wordWrappedMiniLabel);
-            EditorGUILayout.EndScrollView();
         }
 
         bool Matches(string text)=>string.IsNullOrEmpty(query) || text.IndexOf(query,StringComparison.OrdinalIgnoreCase)>=0;
@@ -739,6 +756,171 @@ namespace VRChatTools.Crossings
             return state.Length>0 ? state : null;
         }
 
+        internal static string BasePoseOf(string poseLabel)
+        {
+            if(string.IsNullOrEmpty(poseLabel)) return "";
+            if(ExtractToggleCause(poseLabel)==null) return poseLabel;
+            int split=poseLabel.LastIndexOf(" / ",StringComparison.Ordinal);
+            return split>0 ? poseLabel.Substring(split+3).Trim() : poseLabel;
+        }
+
+        internal static string[] SplitToggleTerms(string toggleCause)
+        {
+            if(string.IsNullOrEmpty(toggleCause)) return Array.Empty<string>();
+            return toggleCause.Split(new[]{" + "},StringSplitOptions.RemoveEmptyEntries)
+                .Select(s=>s.Trim()).Where(s=>s.Length>0).ToArray();
+        }
+
+        internal static int ToggleTermCount(string poseLabel)
+        {
+            string cause=ExtractToggleCause(poseLabel);
+            if(string.IsNullOrEmpty(cause)) return 0;
+            return SplitToggleTerms(cause).Length;
+        }
+
+        // Quantize depth to 0.1 mm buckets so sub-0.1 mm float jitter never causes a 4-toggle combo
+        // to outrank an identical default pose or single-toggle state.
+        internal static int DepthBucket(float depthMm) => Mathf.RoundToInt(depthMm * 10f);
+
+        internal struct ToggleAttribution
+        {
+            internal bool HasToggle;
+            internal string Headline;
+            internal string ShortLabel;
+            internal string Tooltip;
+            internal bool IsDefaultAlso;
+            internal bool Narrowed;
+        }
+
+        internal static ToggleAttribution AttributeToggleCause(Data data, Entry row)
+        {
+            var res = new ToggleAttribution();
+            if(row==null) return res;
+            string active=ExtractToggleCause(row.pose);
+            if(string.IsNullOrEmpty(active)) return res;
+
+            res.HasToggle=true;
+            var terms=SplitToggleTerms(active);
+            string basePose=BasePoseOf(row.pose);
+
+            Entry[] samePoseRows = (data!=null && data.rows!=null)
+                ? data.rows.Where(r=>r.site==row.site && string.Equals(BasePoseOf(r.pose),basePose,StringComparison.Ordinal)).ToArray()
+                : Array.Empty<Entry>();
+
+            bool Reproduces(Entry cand) => cand!=null && cand.visibility>=row.visibility && cand.depth>=row.depth-0.15f;
+
+            // 1. Check if the default outfit already clips at the same (or worse) visibility & depth
+            var defaultRow = samePoseRows.FirstOrDefault(r=>ExtractToggleCause(r.pose)==null);
+            if(Reproduces(defaultRow))
+            {
+                res.IsDefaultAlso=true;
+                res.Narrowed=true;
+                res.ShortLabel="Default outfit";
+                res.Headline=$"Already clips in default outfit (also active with {active})";
+                res.Tooltip="This spot already occurs in the default avatar state without flipping these toggles.";
+                return res;
+            }
+
+            if(terms.Length<=1)
+            {
+                res.ShortLabel=active;
+                res.Headline=$"Offending toggle: {active}";
+                res.Tooltip="";
+                return res;
+            }
+
+            // 2. Check whether any single toggle inside the combo reproduces the spot on its own
+            var soloCulprits = new List<string>();
+            for(int i=0;i<terms.Length;i++)
+            {
+                string t=terms[i];
+                var single=samePoseRows.FirstOrDefault(r=>string.Equals(ExtractToggleCause(r.pose),t,StringComparison.Ordinal));
+                if(Reproduces(single)) soloCulprits.Add(t);
+            }
+            if(soloCulprits.Count>0)
+            {
+                res.Narrowed=true;
+                res.ShortLabel=soloCulprits.Count==1 ? soloCulprits[0] : string.Join(" or ",soloCulprits);
+                res.Headline=soloCulprits.Count==1
+                    ? $"Offending toggle: {soloCulprits[0]}"
+                    : $"Offending toggle (any of): {string.Join("  or  ",soloCulprits)}";
+                res.Tooltip=$"Narrowed from tested combo: {active}";
+                return res;
+            }
+
+            // 3. Check if a strictly smaller subset combo (e.g. from 1-leave-out isolation) reproduces it
+            var termSet=new HashSet<string>(terms,StringComparer.OrdinalIgnoreCase);
+            string[] smallestSubset=null;
+            var reproducingCombos=new List<HashSet<string>>();
+            foreach(var cand in samePoseRows)
+            {
+                if(!Reproduces(cand)) continue;
+                string cCause=ExtractToggleCause(cand.pose);
+                if(string.IsNullOrEmpty(cCause)) continue;
+                var cTerms=SplitToggleTerms(cCause);
+                if(cTerms.Length==0) continue;
+                var cSet=new HashSet<string>(cTerms,StringComparer.OrdinalIgnoreCase);
+                reproducingCombos.Add(cSet);
+                if(cSet.Count<termSet.Count && cSet.IsSubsetOf(termSet))
+                {
+                    if(smallestSubset==null || cTerms.Length<smallestSubset.Length) smallestSubset=cTerms;
+                }
+            }
+            if(smallestSubset!=null)
+            {
+                string joined=string.Join(" + ",smallestSubset);
+                res.Narrowed=true;
+                res.ShortLabel=joined;
+                res.Headline=smallestSubset.Length==1 ? $"Offending toggle: {joined}" : $"Offending toggles: {joined}";
+                res.Tooltip=$"Narrowed from tested combo: {active}";
+                return res;
+            }
+
+            // 4. Cross-combo intersection: if another reproducing combo shares a strict non-empty subset of terms
+            if(reproducingCombos.Count>=2)
+            {
+                var common=new HashSet<string>(termSet,StringComparer.OrdinalIgnoreCase);
+                for(int i=0;i<reproducingCombos.Count;i++) common.IntersectWith(reproducingCombos[i]);
+                if(common.Count>0 && common.Count<termSet.Count)
+                {
+                    var ordered=terms.Where(t=>common.Contains(t)).ToArray();
+                    string joined=string.Join(" + ",ordered);
+                    res.Narrowed=true;
+                    res.ShortLabel=joined;
+                    res.Headline=ordered.Length==1 ? $"Offending toggle: {joined}" : $"Offending toggles: {joined}";
+                    res.Tooltip=$"Common toggle(s) across reproducing combos (tested in: {active})";
+                    return res;
+                }
+            }
+
+            // 5. Already a 2-way interaction or unnarrowed packed combo (older report before scan-time isolation)
+            res.ShortLabel=active;
+            if(terms.Length==2)
+            {
+                res.Headline=$"Offending toggles: {active}";
+                res.Tooltip="Both toggles together expose or trigger this spot.";
+            }
+            else
+            {
+                // Highlight any individual terms that visibly perturbed this spot compared to default
+                var perturbed=new List<string>();
+                if(defaultRow!=null)
+                {
+                    for(int i=0;i<terms.Length;i++)
+                    {
+                        var single=samePoseRows.FirstOrDefault(r=>string.Equals(ExtractToggleCause(r.pose),terms[i],StringComparison.Ordinal));
+                        if(single!=null && (single.visibility!=defaultRow.visibility || single.segments!=defaultRow.segments || Mathf.Abs(single.depth-defaultRow.depth)>=0.15f))
+                            perturbed.Add(terms[i]);
+                    }
+                }
+                res.Headline=perturbed.Count>0 && perturbed.Count<terms.Length
+                    ? $"Offending combo (involves {string.Join(" + ",perturbed)}): {active}"
+                    : $"Offending combo: {active}";
+                res.Tooltip="Rescan in Play Mode to automatically isolate the exact offending toggle pair.";
+            }
+            return res;
+        }
+
         internal enum PoseGroupKind
         {
             StandingLocomotion = 0,
@@ -835,187 +1017,5 @@ namespace VRChatTools.Crossings
         }
 
         internal static string PoseGroupName(string raw) => PoseGroupNames[(int)ClassifyPoseGroup(raw)];
-
-        internal static string ExportAndOpenHtml(Data d,float minDepthFilterMm,HashSet<string> muted=null,Dictionary<int,string> spotJpgBase64=null,bool openBrowser=true,string outputPath=null)
-        {
-            if(d==null) return null;
-            bool interactive=openBrowser && !Application.isBatchMode;
-            try
-            {
-                string path;
-                if(!string.IsNullOrEmpty(outputPath))
-                {
-                    path=System.IO.Path.GetFullPath(outputPath);
-                    string customDir=System.IO.Path.GetDirectoryName(path);
-                    if(!string.IsNullOrEmpty(customDir)) System.IO.Directory.CreateDirectory(customDir);
-                }
-                else
-                {
-                    string rootParent=System.IO.Directory.GetParent(Application.dataPath)?.FullName ?? Application.dataPath;
-                    string dir=System.IO.Path.Combine(rootParent,"AvatarClippingAuditReports");
-                    System.IO.Directory.CreateDirectory(dir);
-                    string safeAvi=System.Text.RegularExpressions.Regex.Replace(d.avatar??"Avatar",@"[^A-Za-z0-9_-]","_");
-                    string stamp=DateTime.Now.ToString("yyyyMMdd_HHmmss",System.Globalization.CultureInfo.InvariantCulture);
-                    path=System.IO.Path.Combine(dir,$"{safeAvi}_CrossingReport_{stamp}.html");
-                }
-
-                bool IsRuleMuted(Entry e) => MatchesRuleSet(e,muted);
-                var safeRows=d.rows ?? Array.Empty<Entry>();
-                var safePoses=d.poses ?? Array.Empty<Breakdown>();
-                var ic=System.Globalization.CultureInfo.InvariantCulture;
-
-                var siteBest=safeRows.GroupBy(x=>x.site).Select(g=>new {
-                    Best=g.OrderByDescending(x=>x.visibility).ThenByDescending(x=>x.depth).ThenByDescending(x=>x.seam).First(),
-                    PoseCount=g.Select(x=>x.pose).Distinct().Count()
-                }).OrderBy(x=>x.Best.contact).ThenByDescending(x=>x.Best.visibility).ThenByDescending(x=>x.Best.depth).ToArray();
-
-                bool PassDepth(Entry e)=>!IsRuleMuted(e) && (minDepthFilterMm<=.001f || e.depth>=minDepthFilterMm || (e.depth<=.0001f && e.seam>=1.5f && e.closedLoop));
-                int mutedCount=siteBest.Count(x=>!x.Best.contact && x.Best.visibility!=(int)CrossingIndex.Exposure.Blocked && IsRuleMuted(x.Best));
-                var visibleSites=siteBest.Where(x=>!x.Best.contact && x.Best.visibility>=(int)CrossingIndex.Exposure.Open && PassDepth(x.Best)).ToArray();
-                var uncertainSites=siteBest.Where(x=>!x.Best.contact && x.Best.visibility==(int)CrossingIndex.Exposure.Uncertain && PassDepth(x.Best)).ToArray();
-                int hiddenCount=siteBest.Count(x=>!x.Best.contact && x.Best.visibility==(int)CrossingIndex.Exposure.Blocked);
-                int contactCount=siteBest.Count(x=>x.Best.contact);
-
-                var sb=new StringBuilder();
-                sb.AppendLine("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">");
-                sb.AppendLine($"<title>Avatar Clipping Report — {HtmlEsc(d.avatar)}</title>");
-                sb.AppendLine("<style>");
-                sb.AppendLine("body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0f141a;color:#e6edf3;margin:0;padding:28px;line-height:1.45}");
-                sb.AppendLine(".wrap{max-width:1160px;margin:0 auto}h1{margin:0 0 6px;font-size:24px}h2{margin:26px 0 10px;font-size:17px;color:#7ee7db}");
-                sb.AppendLine(".meta{color:#8b949e;font-size:13px;margin-bottom:18px}");
-                sb.AppendLine(".kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:20px}");
-                sb.AppendLine(".kpi{background:#161d26;border:1px solid #263240;border-radius:10px;padding:12px 14px}");
-                sb.AppendLine(".kpi .v{font-size:22px;font-weight:700}.kpi .l{font-size:12px;color:#8b949e}");
-                sb.AppendLine(".sev-red{color:#ff5c6c}.sev-gold{color:#ffd94a}.sev-amber{color:#ff9f43}.sev-teal{color:#3ae3cf}.sev-muted{color:#8b949e}");
-                sb.AppendLine(".bar{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 12px;align-items:center}input.flt,select.flt{background:#121820;border:1px solid #2d3b4d;color:#e6edf3;border-radius:6px;padding:6px 10px;font-size:13px}input.flt{min-width:220px;flex:1}select.flt{cursor:pointer}");
-                sb.AppendLine("details{margin-top:20px;background:#141b23;border:1px solid #263240;border-radius:8px;padding:10px 14px}summary{cursor:pointer;font-weight:600;color:#7ee7db;font-size:15px;list-style:none}summary::-webkit-details-marker{display:none}summary::before{content:'▸ ';color:#8b949e}details[open] summary::before{content:'▾ '}");
-                sb.AppendLine("table{width:100%;border-collapse:collapse;background:#161d26;border:1px solid #263240;border-radius:8px;overflow:hidden;font-size:13px}");
-                sb.AppendLine("th,td{padding:8px 10px;text-align:left;border-bottom:1px solid #222d3a}th{background:#1c2531;color:#9fb1c4;font-weight:600}");
-                sb.AppendLine(".pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600}");
-                sb.AppendLine(".p-open{background:#421c22;color:#ff7b89}.p-unc{background:#3d2f14;color:#ffcb57}");
-                sb.AppendLine(".th{width:96px;height:48px;object-fit:cover;border-radius:5px;border:1px solid #2d3b4d;cursor:zoom-in;display:block;background:#0b0f14}");
-                sb.AppendLine(".th:hover{border-color:#7ee7db}");
-                sb.AppendLine("#lb{display:none;position:fixed;inset:0;background:rgba(8,12,17,.88);z-index:999;align-items:center;justify-content:center;flex-direction:column;padding:24px;cursor:zoom-out}");
-                sb.AppendLine("#lb img{max-width:min(92vw,768px);max-height:78vh;border-radius:10px;border:1px solid #394b61;box-shadow:0 18px 48px rgba(0,0,0,.6)}");
-                sb.AppendLine("#lb .cap{margin-top:12px;color:#d0dae5;font-size:13px;text-align:center}");
-                sb.AppendLine("pre{background:#121820;border:1px solid #263240;padding:12px;border-radius:8px;overflow:auto;font-size:12px;color:#b1bac4}");
-                sb.AppendLine("</style></head><body><div class=\"wrap\">");
-                sb.AppendLine($"<h1>Avatar Clipping Report — {HtmlEsc(d.avatar)}</h1>");
-                string muteNote=mutedCount>0 ? $" · Muted by ignore rules: {mutedCount}" : "";
-                sb.AppendLine($"<div class=\"meta\">Reference: <b>{HtmlEsc(d.reference)}</b> · Mode: {HtmlEsc(d.source)} ({HtmlEsc(d.suite)}) · {HtmlEsc(d.time)} · {d.milliseconds.ToString("N0",ic)} ms · Min depth filter: {minDepthFilterMm.ToString("F2",ic)} mm{muteNote} · {HtmlEsc(CrossingRigSupport.VersionTag)}</div>");
-                sb.AppendLine("<div class=\"kpis\">");
-                sb.AppendLine($"<div class=\"kpi\"><div class=\"v {(visibleSites.Length>0?"sev-red":"sev-teal")}\">{visibleSites.Length}</div><div class=\"l\">Likely Visible Spots</div></div>");
-                sb.AppendLine($"<div class=\"kpi\"><div class=\"v sev-gold\">{uncertainSites.Length}</div><div class=\"l\">Uncertain Visibility</div></div>");
-                sb.AppendLine($"<div class=\"kpi\"><div class=\"v sev-muted\">{hiddenCount}</div><div class=\"l\">Likely Hidden (Internal)</div></div>");
-                sb.AppendLine($"<div class=\"kpi\"><div class=\"v sev-muted\">{contactCount}</div><div class=\"l\">Incidental Contacts</div></div>");
-                sb.AppendLine($"<div class=\"kpi\"><div class=\"v {(d.nearMisses>0?"sev-gold":"sev-teal")}\">{d.nearMisses.ToString("N0",ic)}</div><div class=\"l\">Z-Fighting Near-Misses</div></div>");
-                sb.AppendLine($"<div class=\"kpi\"><div class=\"v\">{safePoses.Length}</div><div class=\"l\">Poses / States Tested</div></div>");
-                sb.AppendLine("</div>");
-
-                sb.AppendLine("<h2>Likely Visible &amp; Uncertain Spots</h2>");
-                var allShow=visibleSites.Concat(uncertainSites).ToArray();
-                var showRows=allShow.Take(200).ToArray();
-                if(showRows.Length==0)
-                    sb.AppendLine("<p class=\"sev-teal\"><b>PASS:</b> Zero likely visible or uncertain spots above the minimum depth filter.</p>");
-                else
-                {
-                    if(allShow.Length>200) sb.AppendLine($"<p class=\"meta\">Showing first 200 of {allShow.Length} spots.</p>");
-                    bool hasThumbs=spotJpgBase64!=null && spotJpgBase64.Count>0;
-                    var htmlGarments=showRows.Select(x=>Friendly((x.Best.path??"").Split('/').Last())).Distinct(StringComparer.Ordinal).OrderBy(x=>x,StringComparer.Ordinal).ToArray();
-                    var htmlPoseGroups=showRows.Select(x=>ClassifyPoseGroup(x.Best.pose)).Distinct().OrderBy(x=>(int)x).ToArray();
-                    bool hasHtmlToggles=htmlPoseGroups.Contains(PoseGroupKind.TogglesSliders);
-                    sb.Append("<div class=\"bar\">");
-                    sb.Append("<input class=\"flt\" id=\"q\" placeholder=\"Search garment, bone, pose, or toggle...\" oninput=\"flt()\">");
-                    sb.Append("<select class=\"flt\" id=\"gf\" onchange=\"flt()\"><option value=\"\">All garments</option>");
-                    foreach(var gn in htmlGarments) sb.Append($"<option value=\"{HtmlEsc(gn)}\">{HtmlEsc(gn)}</option>");
-                    sb.Append("</select>");
-                    sb.Append("<select class=\"flt\" id=\"tf\" onchange=\"flt()\"><option value=\"all\">All pose groups</option>");
-                    if(hasHtmlToggles) sb.Append("<option value=\"base\">All base poses</option>");
-                    foreach(var pg in htmlPoseGroups) sb.Append($"<option value=\"pg:{(int)pg}\">{HtmlEsc(PoseGroupNames[(int)pg])}</option>");
-                    sb.Append("</select>");
-                    sb.Append("<select class=\"flt\" id=\"sf\" onchange=\"flt()\"><option value=\"all\">All statuses</option><option value=\"open\">Likely visible</option><option value=\"unc\">Uncertain</option></select>");
-                    sb.Append($"<span class=\"meta\" id=\"cnt\" style=\"margin:0\">Showing {showRows.Length} of {showRows.Length}</span>");
-                    sb.AppendLine("</div>");
-                    if(hasThumbs) sb.AppendLine("<p class=\"meta\" style=\"margin-top:-4px\">Click any thumbnail to zoom (Left: Normal · Right: High-Contrast).</p>");
-                    sb.AppendLine("<table id=\"spots\"><thead><tr>" + (hasThumbs ? "<th>Preview</th>" : "") + "<th>#</th><th>Garment</th><th>Area / Bone</th><th>Worst Pose / State</th><th>Status</th><th>Depth</th><th>Seam</th><th>Poses</th></tr></thead><tbody>");
-                    foreach(var item in showRows)
-                    {
-                        var r=item.Best;
-                        string sevCls=r.depth>=2f?"sev-red":(r.depth>=.5f?"sev-gold":"sev-amber");
-                        bool isConfirmed=r.visibility==(int)CrossingIndex.Exposure.ConfirmedVisible;
-                        bool isOpen=r.visibility>=(int)CrossingIndex.Exposure.Open;
-                        string pill=isConfirmed?"<span class=\"pill p-open\">Confirmed visible</span>":isOpen?"<span class=\"pill p-open\">Likely visible</span>":"<span class=\"pill p-unc\">Uncertain</span>";
-                        string gName=Friendly((r.path??"").Split('/').Last());
-                        string bName=Friendly(r.bone,true);
-                        string pName=PoseName(r.pose);
-                        string tog=ExtractToggleCause(r.pose);
-                        string foldBadge=r.bodyFoldSelfContact ? " <span class=\"pill p-unc\" title=\"Body self-intersects across a deep joint fold; prefer alpha mask over pushing garment\">Body fold</span>" : "";
-                        string hintHtml=!string.IsNullOrEmpty(r.rootCauseHint) && !r.bodyFoldSelfContact ? $"<div class=\"sev-muted\" style=\"font-size:11px;margin-top:2px\">{HtmlEsc(r.rootCauseHint)}</div>" : "";
-                        string poseHtml=HtmlEsc(pName)+(tog!=null ? $" <span class=\"pill p-unc\" title=\"Triggered by swept menu toggle / slider\">Toggle: {HtmlEsc(tog)}</span>" : "")+foldBadge+hintHtml;
-                        string thumbCell="";
-                        if(hasThumbs)
-                        {
-                            if(spotJpgBase64.TryGetValue(r.site,out var b64) && !string.IsNullOrEmpty(b64))
-                            {
-                                string cap=HtmlEsc($"#{r.site} · {gName} @ {bName} ({pName}) — {Depth(r.depth)}  [Left: Normal | Right: High-Contrast]");
-                                thumbCell=$"<td><img class=\"th\" loading=\"lazy\" src=\"data:image/jpeg;base64,{b64}\" data-cap=\"{cap}\" onclick=\"lb(this.src,this.getAttribute('data-cap'))\" title=\"Click to zoom\"></td>";
-                            }
-                            else thumbCell="<td><span class=\"sev-muted\">—</span></td>";
-                        }
-                        int pgIdx=(int)ClassifyPoseGroup(r.pose);
-                        sb.AppendLine($"<tr data-g=\"{HtmlEsc(gName)}\" data-t=\"{(tog!=null?"toggle":"base")}\" data-pg=\"pg:{pgIdx}\" data-s=\"{(isOpen?"open":"unc")}\">{thumbCell}<td>#{r.site}</td><td>{HtmlEsc(gName)}</td><td>{HtmlEsc(bName)}</td><td>{poseHtml}</td><td>{pill}</td><td class=\"{sevCls}\">{HtmlEsc(Depth(r.depth))}</td><td>{r.seam.ToString("F1",ic)} mm</td><td>{item.PoseCount}</td></tr>");
-                    }
-                    sb.AppendLine("</tbody></table>");
-                }
-
-                if(d.skippedRenderers!=null && d.skippedRenderers.Length>0)
-                {
-                    sb.AppendLine($"<details><summary>Skipped / Excluded Renderers ({d.skippedRenderers.Length})</summary><table style=\"margin-top:10px\"><thead><tr><th>Renderer Path</th><th>Reason</th></tr></thead><tbody>");
-                    foreach(var sr in d.skippedRenderers)
-                        sb.AppendLine($"<tr><td>{HtmlEsc(sr.path)}</td><td>{HtmlEsc(sr.reason)}</td></tr>");
-                    sb.AppendLine("</tbody></table></details>");
-                }
-
-                if(d.layers!=null && d.layers.Length>0)
-                {
-                    sb.AppendLine($"<details><summary>Layers Breakdown ({d.layers.Length})</summary><table style=\"margin-top:10px\"><thead><tr><th>Layer</th><th>Sites</th><th>Likely External</th><th>Incidental</th><th>Peak Depth</th></tr></thead><tbody>");
-                    foreach(var l in d.layers)
-                        sb.AppendLine($"<tr><td>{HtmlEsc(l.label)}</td><td>{l.sites}</td><td>{l.external}</td><td>{l.contacts}</td><td>{HtmlEsc(Depth(l.depth))}</td></tr>");
-                    sb.AppendLine("</tbody></table></details>");
-                }
-
-                if(d.nearMissNotes!=null && d.nearMissNotes.Length>0)
-                {
-                    sb.AppendLine($"<details><summary>Z-Fighting / Near-Miss Warnings ({d.nearMissNotes.Length})</summary><pre style=\"margin-top:10px\">");
-                    foreach(var nm in d.nearMissNotes.Take(200)) sb.AppendLine(HtmlEsc(nm));
-                    if(d.nearMissNotes.Length>200) sb.AppendLine($"... ({d.nearMissNotes.Length-200} more omitted)");
-                    sb.AppendLine("</pre></details>");
-                }
-
-                if(d.coverage!=null && d.coverage.Length>0)
-                {
-                    sb.AppendLine($"<details><summary>Scan Coverage ({d.coverage.Length})</summary><pre style=\"margin-top:10px\">");
-                    foreach(var c in d.coverage.Take(200)) sb.AppendLine(HtmlEsc(c));
-                    if(d.coverage.Length>200) sb.AppendLine($"... ({d.coverage.Length-200} more omitted)");
-                    sb.AppendLine("</pre></details>");
-                }
-
-                sb.AppendLine("<div id=\"lb\" onclick=\"this.style.display='none'\"><img id=\"lbi\" src=\"\"><div class=\"cap\" id=\"lbc\"></div></div>");
-                sb.AppendLine("<script>function flt(){var q=((document.getElementById('q')||{}).value||'').toLowerCase(),g=(document.getElementById('gf')||{}).value||'',t=(document.getElementById('tf')||{}).value||'all',s=(document.getElementById('sf')||{}).value||'all',rows=document.querySelectorAll('#spots tbody tr'),shown=0;for(var i=0;i<rows.length;i++){var r=rows[i],tok=(t==='all'||(t==='base'&&r.getAttribute('data-t')==='base')||r.getAttribute('data-pg')===t),ok=(!q||r.textContent.toLowerCase().indexOf(q)>=0)&&(!g||r.getAttribute('data-g')===g)&&tok&&(s==='all'||r.getAttribute('data-s')===s);r.style.display=ok?'':'none';if(ok)shown++;}var c=document.getElementById('cnt');if(c)c.textContent='Showing '+shown+' of '+rows.length;}function lb(s,c){document.getElementById('lbi').src=s;document.getElementById('lbc').textContent=c;document.getElementById('lb').style.display='flex';}document.addEventListener('keydown',function(e){if(e.key==='Escape')document.getElementById('lb').style.display='none';});</script>");
-                sb.AppendLine("</div></body></html>");
-                System.IO.File.WriteAllText(path,sb.ToString(),Encoding.UTF8);
-                long kb=new System.IO.FileInfo(path).Length/1024;
-                int pCnt=spotJpgBase64!=null ? spotJpgBase64.Count : 0;
-                if(interactive) Application.OpenURL(new Uri(path).AbsoluteUri);
-                CrossingRigSupport.Log.Info($"Exported HTML report ({kb:N0} KB, {pCnt} embedded previews): {System.IO.Path.GetFileName(path)}");
-                return path;
-            }
-            catch(Exception ex)
-            {
-                CrossingRigSupport.Log.Warn("HTML export failed: "+ex.Message);
-                if(interactive) EditorUtility.DisplayDialog("HTML Export Failed","Could not write or open the HTML report:\n"+ex.Message,"OK");
-                return null;
-            }
-        }
     }
 }

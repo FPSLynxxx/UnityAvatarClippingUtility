@@ -31,9 +31,9 @@ namespace VRChatTools.Crossings
             internal bool OpenRay => Visibility==CrossingIndex.Exposure.Open || Visibility==CrossingIndex.Exposure.ConfirmedVisible;
             internal string State;
             internal List<Region> Occurrences;
-            internal string Evidence => (Contact ? "Contact / " : "") + (ConfirmedVisible ? "Confirmed visible" :
-                OpenRay ? "Likely external" :
-                Visibility==CrossingIndex.Exposure.Blocked ? "Likely internal" : "Uncertain");
+            internal string Evidence => (Contact ? "Contact / " : "") + (ConfirmedVisible ? "Confirmed External" :
+                OpenRay ? "Likely External" :
+                Visibility==CrossingIndex.Exposure.Blocked ? "Likely Internal" : "Unsure");
             internal List<Cut> Cuts;
             internal Vector3[] SourceLines;
             internal string LayerUv, LayerRestPos;
@@ -255,9 +255,29 @@ namespace VRChatTools.Crossings
             return points;
         }
 
-        void Measure(GameObject target, SkinnedMeshRenderer[] originals, SkinnedMeshRenderer[] targets,
-            int bi, int oi, Mesh scratch, Rig.PoseRigContext rig, List<Rig.PoseDefinition> poses, string state = "", GeometryCache[] poseCaches=null)
+        internal static bool RegionsOverlap(Region a, Region b)
         {
+            if (a == null || b == null) return false;
+            if (a.BodyRendererIndex != b.BodyRendererIndex || a.RendererIndex != b.RendererIndex || a.Contact != b.Contact) return false;
+            var va = a.BodyVertices; var vb = b.BodyVertices;
+            if (va == null || vb == null || va.Length == 0 || vb.Length == 0) return false;
+            int minLen = Math.Min(va.Length, vb.Length);
+            int ia = 0, ib = 0, common = 0;
+            while (ia < va.Length && ib < vb.Length)
+            {
+                int diff = va[ia] - vb[ib];
+                if (diff == 0) { common++; if (common * 2 >= minLen) return true; ia++; ib++; }
+                else if (diff < 0) ia++;
+                else ib++;
+            }
+            return common * 2 >= minLen;
+        }
+
+        void Measure(GameObject target, SkinnedMeshRenderer[] originals, SkinnedMeshRenderer[] targets,
+            int bi, int oi, Mesh scratch, Rig.PoseRigContext rig, List<Rig.PoseDefinition> poses, string state = "", GeometryCache[] poseCaches=null,
+            List<Region> probeOut = null, HashSet<int> probeRenderers = null)
+        {
+            bool probing = probeOut != null;
             // Capture actual filtered faces before the runtime snapshot goes away.
             var uvCache=new Dictionary<Mesh,Vector2[]>();
             var restVertCache=new Dictionary<Mesh,Vector3[]>();
@@ -399,18 +419,24 @@ namespace VRChatTools.Crossings
                 if (string.IsNullOrEmpty(rPath) && r) rPath = r.name;
                 if (!Visible(r))
                 {
-                    Skipped++;
-                    string why = SkipReason(r);
-                    Coverage.Add($"Inactive or unavailable #{i} {(r ? r.name : "null")} ({why})");
-                    RecordSkipped(rPath, why);
+                    if (!probing)
+                    {
+                        Skipped++;
+                        string why = SkipReason(r);
+                        Coverage.Add($"Inactive or unavailable #{i} {(r ? r.name : "null")} ({why})");
+                        RecordSkipped(rPath, why);
+                    }
                     continue;
                 }
                 if (i != bi && originals[i] == Body) continue;
                 if (i != bi && exclusions.TryGetValue(originals[i], out string reason))
                 {
-                    Excluded++;
-                    Coverage.Add($"{reason} exclusion #{i} {r.name}");
-                    RecordSkipped(rPath, $"excluded ({reason})");
+                    if (!probing)
+                    {
+                        Excluded++;
+                        Coverage.Add($"{reason} exclusion #{i} {r.name}");
+                        RecordSkipped(rPath, $"excluded ({reason})");
+                    }
                     continue;
                 }
                 if (!r.sharedMesh.isReadable) throw new InvalidOperationException("Unreadable mesh: " + r.name);
@@ -427,8 +453,11 @@ namespace VRChatTools.Crossings
                     {
                         if (settings.ExcludedRefSlots.Contains(s))
                         {
-                            var m = s < r.sharedMaterials.Length ? r.sharedMaterials[s] : null;
-                            Coverage.Add($"Excluded reference submesh [{s}] {(m ? m.name : "null")}");
+                            if (!probing)
+                            {
+                                var m = s < r.sharedMaterials.Length ? r.sharedMaterials[s] : null;
+                                Coverage.Add($"Excluded reference submesh [{s}] {(m ? m.name : "null")}");
+                            }
                             continue;
                         }
                         kept.AddRange(Rig.GetVisibleOuterTriangles(r, Filtered, s));
@@ -438,9 +467,12 @@ namespace VRChatTools.Crossings
                 else indices[i] = Rig.GetVisibleOuterTriangles(r, Filtered);
                 if (indices[i].Length == 0)
                 {
-                    Skipped++;
-                    Coverage.Add("Filtered #" + i + " " + r.name);
-                    RecordSkipped(rPath, "all triangles hidden by material/mask");
+                    if (!probing)
+                    {
+                        Skipped++;
+                        Coverage.Add("Filtered #" + i + " " + r.name);
+                        RecordSkipped(rPath, "all triangles hidden by material/mask");
+                    }
                 }
             }
             int[] layerSlot=null;
@@ -449,9 +481,9 @@ namespace VRChatTools.Crossings
                 layerSlot=Rig.GetVisibleOuterTriangles(body,Filtered,settings.LayerSlot);
                 indices[bi]=Rig.GetVisibleOuterTriangles(body,Filtered,settings.ReferenceSlot);
             }
-            if (merged && layerSlot.Length==0) { Missing(state+" no eligible layer faces"); return; }
+            if (merged && layerSlot.Length==0) { if (!probing) Missing(state+" no eligible layer faces"); return; }
             if (indices[bi] == null || indices[bi].Length == 0)
-            { Missing(state+" no eligible reference faces"); return; }
+            { if (!probing) Missing(state+" no eligible reference faces"); return; }
             if (!cachedDominantBones.TryGetValue(originals[bi], out var bones))
                 cachedDominantBones[originals[bi]] = bones = Rig.PrecomputeDominantBones(body);
             bool[] activeBodyMask = null;
@@ -531,16 +563,17 @@ namespace VRChatTools.Crossings
                 if (index.Count == 0) throw new InvalidOperationException("All body triangles are degenerate.");
                 for (int i=0; i<targets.Length; i++)
                 {
-                    if (segmentCapReached) break;
+                    if (!probing && segmentCapReached) break;
                     if ((!merged && i==bi) || trees[i]==null) continue;
+                    if (probing && probeRenderers != null && !probeRenderers.Contains(i)) continue;
                     if(settings.Focus!=null && settings.Focus.RendererIndex!=i) continue;
                     var layer = targets[i];
                     if (!cachedPaths.TryGetValue(originals[i].transform, out var path))
                         cachedPaths[originals[i].transform] = path = AnimationUtility.CalculateTransformPath(originals[i].transform, Root.transform);
                     var layerIds=merged ? layerSlot : indices[i];
                     var layerTree=slotTree ?? trees[i];
-                    if (layerTree.Count == 0) { Missing("All layer triangles are degenerate: " + path); continue; }
-                    if (!settings.Silent && EditorUtility.DisplayCancelableProgressBar("Clipping Check",title+" / "+path,
+                    if (layerTree.Count == 0) { if (!probing) Missing("All layer triangles are degenerate: " + path); continue; }
+                    if (!probing && !settings.Silent && EditorUtility.DisplayCancelableProgressBar("Clipping Check",title+" / "+path,
                         (pi+(float)i/targets.Length)/poses.Count)) throw new OperationCanceledException();
                     List<Cut> cuts;
                     var pairKey = (bi, indices[bi].Length, i, layerIds.Length);
@@ -548,19 +581,19 @@ namespace VRChatTools.Crossings
                     {
                         // Phase 8 AABB broadphase: non-overlapping body & layer bounds skip Snapshot + Intersect completely
                         cuts = EmptyCuts;
-                        BroadphaseSkipped++;
+                        if (!probing) BroadphaseSkipped++;
                     }
                     else if(!merged && cache.LastPairs.TryGetValue(pairKey, out var cached) &&
                         cached.Body==index && cached.Layer==layerTree)
                     {
                         // Reused pair references the same cached Cut list in memory; do not double-count against MaxScanSegments.
                         cuts=cached.Cuts;
-                        ReusedPairs++;
+                        if (!probing) ReusedPairs++;
                     }
                     else
                     {
-                        int remaining = MaxScanSegments - totalCuts;
-                        if (remaining <= 0)
+                        int remaining = probing ? PerPairSegmentLimit : (MaxScanSegments - totalCuts);
+                        if (!probing && remaining <= 0)
                         {
                             segmentCapReached = true;
                             Missing(FormattableString.Invariant($"Scan segment cap ({MaxScanSegments:N0}) reached during {title} — remaining pairs skipped; narrow pose or menu sweep for full detail."));
@@ -581,42 +614,48 @@ namespace VRChatTools.Crossings
                             if (cache.LastPairs.Count >= 256) cache.LastPairs.Clear();
                             cache.LastPairs[pairKey] = (index, layerTree, cuts);
                         }
-                        totalCuts += cuts.Count;
-                        if (truncated)
+                        if (!probing)
                         {
-                            if (totalCuts >= MaxScanSegments || (!merged && pairLimit < PerPairSegmentLimit))
+                            totalCuts += cuts.Count;
+                            if (truncated)
                             {
-                                segmentCapReached = true;
-                                Missing(FormattableString.Invariant($"Scan segment cap ({MaxScanSegments:N0}) reached at {title} / {path} — remaining pairs skipped; narrow pose or menu sweep for full detail."));
+                                if (totalCuts >= MaxScanSegments || (!merged && pairLimit < PerPairSegmentLimit))
+                                {
+                                    segmentCapReached = true;
+                                    Missing(FormattableString.Invariant($"Scan segment cap ({MaxScanSegments:N0}) reached at {title} / {path} — remaining pairs skipped; narrow pose or menu sweep for full detail."));
+                                }
+                                else
+                                {
+                                    Missing(FormattableString.Invariant($"Per-pair segment cap ({PerPairSegmentLimit:N0}) reached on {title} / {path} — seam sampled partially."));
+                                }
                             }
-                            else
+                        }
+                    }
+                    if (!probing)
+                    {
+                        Pairs++;
+                        if(settings.CheckEmbedded && cuts.Count==0 && bodyNormals!=null && index.Overlaps(layerTree, 0.025f * Scale))
+                        {
+                            float lWind = layer.localToWorldMatrix.determinant < 0 ? -1f : 1f;
+                            int emb = layerTree.DetectEmbeddedProtrusions(points[bi], bodyNormals, lWind, 0.025f * Scale, out float maxEmbMm, stride: 6, bodyIndex: index, activeBodyMask: activeBodyMask);
+                            if (emb >= 4 && maxEmbMm >= 0.8f)
                             {
-                                Missing(FormattableString.Invariant($"Per-pair segment cap ({PerPairSegmentLimit:N0}) reached on {title} / {path} — seam sampled partially."));
+                                EmbeddedCount += emb;
+                                EmbeddedNotes.Add(FormattableString.Invariant($"Embedded protrusion (~{maxEmbMm:F1} mm) | {title} | {path} | {emb} sampled vertices poked through without crossing seam"));
                             }
                         }
-                    }
-                    Pairs++;
-                    if(settings.CheckEmbedded && cuts.Count==0 && bodyNormals!=null && index.Overlaps(layerTree, 0.025f * Scale))
-                    {
-                        float lWind = layer.localToWorldMatrix.determinant < 0 ? -1f : 1f;
-                        int emb = layerTree.DetectEmbeddedProtrusions(points[bi], bodyNormals, lWind, 0.025f * Scale, out float maxEmbMm, stride: 6, bodyIndex: index, activeBodyMask: activeBodyMask);
-                        if (emb >= 4 && maxEmbMm >= 0.8f)
+                        if(settings.CheckNearMiss && bodyNormals!=null && index.Overlaps(layerTree, settings.NearMissMm * 0.001f))
                         {
-                            EmbeddedCount += emb;
-                            EmbeddedNotes.Add(FormattableString.Invariant($"Embedded protrusion (~{maxEmbMm:F1} mm) | {title} | {path} | {emb} sampled vertices poked through without crossing seam"));
+                            int nm=layerTree.CountNearMisses(points[bi],bodyNormals,settings.NearMissMm*0.001f,stride:4,activeBodyMask:activeBodyMask);
+                            if(nm>0)
+                            {
+                                NearMissCount+=nm;
+                                NearMissNotes.Add(FormattableString.Invariant($"Z-miss <= {settings.NearMissMm:F2} mm | {title} | {path} | {nm} sampled vertex proximity hit(s)"));
+                            }
                         }
+                        Tested.Add((title,i,path,cuts.Count));
+                        Coverage.Add($"{title} | #{i} {path} | {index.Count} x {layerTree.Count} triangles | {cuts.Count} segments");
                     }
-                    if(settings.CheckNearMiss && bodyNormals!=null && index.Overlaps(layerTree, settings.NearMissMm * 0.001f))
-                    {
-                        int nm=layerTree.CountNearMisses(points[bi],bodyNormals,settings.NearMissMm*0.001f,stride:4,activeBodyMask:activeBodyMask);
-                        if(nm>0)
-                        {
-                            NearMissCount+=nm;
-                            NearMissNotes.Add(FormattableString.Invariant($"Z-miss <= {settings.NearMissMm:F2} mm | {title} | {path} | {nm} sampled vertex proximity hit(s)"));
-                        }
-                    }
-                    Tested.Add((title,i,path,cuts.Count));
-                    Coverage.Add($"{title} | #{i} {path} | {index.Count} x {layerTree.Count} triangles | {cuts.Count} segments");
                     if (cuts.Count == 0) continue;
 
                     var regionJobs = new List<(bool Contact, List<Cut> Group)>();
@@ -738,17 +777,17 @@ namespace VRChatTools.Crossings
                             else if (c.ClosedLoop && c.EdgeStrain < 0.08f && c.Vis >= CrossingIndex.Exposure.Open)
                                 rcHint = (string.IsNullOrEmpty(rcHint) ? "" : rcHint + " · ") + "Closed-loop poke-through (low stretch) — smooth elastic offset or body alpha mask suggested.";
                         }
-                        Results.Add(new Region { Pose=title, State=state, Contact=job.Contact, ContactKind=c.ContactKind, SubmeshAttr=subAttr,
+                        (probeOut ?? Results).Add(new Region { Pose=title, State=state, Contact=job.Contact, ContactKind=c.ContactKind, SubmeshAttr=subAttr,
                             BodyFoldSelfContact=c.BodyFold, ClosedLoop=c.ClosedLoop, AoScore=c.AoScore, EdgeStrain=c.EdgeStrain, RootCauseHint=rcHint,
                             Winding=layerWinding, DepthMm=c.DepthMm,
                             Visibility=c.Vis, ViewDir=c.ViewDir, BodyRendererIndex=bi, Renderer=originals[i], RendererIndex=i,
-                            LayerUv=LayerUv(layer.sharedMesh,layerIds,group), LayerRestPos=LayerRestPos(layer.sharedMesh,layerIds,group),
+                            LayerUv=probing ? null : LayerUv(layer.sharedMesh,layerIds,group), LayerRestPos=probing ? null : LayerRestPos(layer.sharedMesh,layerIds,group),
                             Path=path, Bone=c.Bone, BodyVertices=c.BodyVerts, LayerVertices=c.LayerVerts, Cuts=group, SourceLines=c.Lines, LengthMm=c.LengthMm });
                     }
                 }
 
                 // Optional rigid MeshRenderer prop scan (glasses, hats, rigid armor/shoes)
-                if (!segmentCapReached && settings.IncludeRigidProps && !merged && oi < 0 && settings.Focus == null)
+                if (!probing && !segmentCapReached && settings.IncludeRigidProps && !merged && oi < 0 && settings.Focus == null)
                 {
                     int rigidIdx = 0;
                     foreach (var mr in target.GetComponentsInChildren<MeshRenderer>(false))
@@ -822,7 +861,7 @@ namespace VRChatTools.Crossings
                     }
                 }
             }
-            if(startPairs==Pairs) Missing(state+" no active pairs");
+            if(!probing && startPairs==Pairs) Missing(state+" no active pairs");
         }
 
         static bool DetectBodyFoldSelfContact(CrossingIndex bodyIndex, int[] bodyIds, CrossingIndex.Part[] bodyParts, List<Cut> group, float scale, out string foldPair)
@@ -1164,8 +1203,8 @@ namespace VRChatTools.Crossings
                     bone = CrossingReport.Friendly(r.bone, true),
                     pose = CrossingReport.PoseName(r.pose),
                     poseGroup = CrossingReport.PoseGroupName(r.pose),
-                    toggle = CrossingReport.ExtractToggleCause(r.pose) ?? "",
-                    status = r.visibility == (int)CrossingIndex.Exposure.ConfirmedVisible ? "Confirmed visible" : r.visibility == (int)CrossingIndex.Exposure.Open ? "Likely visible" : "Uncertain",
+                    toggle = CrossingReport.AttributeToggleCause(d, r).ShortLabel ?? "",
+                    status = r.visibility == (int)CrossingIndex.Exposure.ConfirmedVisible ? "Confirmed External" : r.visibility == (int)CrossingIndex.Exposure.Open ? "Likely External" : "Unsure",
                     bodyFoldSelfContact = r.bodyFoldSelfContact,
                     rootCauseHint = r.rootCauseHint ?? "",
                     depthMm = (float)Math.Round(r.depth, 2),
@@ -1360,8 +1399,8 @@ namespace VRChatTools.Crossings
                     bone = CrossingReport.Friendly(best.bone, true),
                     worstPose = CrossingReport.PoseName(best.pose),
                     poseGroup = CrossingReport.PoseGroupName(best.pose),
-                    toggle = CrossingReport.ExtractToggleCause(best.pose) ?? "",
-                    status = best.contact ? "Incidental contact" : best.visibility == (int)CrossingIndex.Exposure.ConfirmedVisible ? "Confirmed visible" : best.visibility == (int)CrossingIndex.Exposure.Open ? "Likely visible" : best.visibility == (int)CrossingIndex.Exposure.Uncertain ? "Uncertain" : "Likely hidden",
+                    toggle = CrossingReport.AttributeToggleCause(d, best).ShortLabel ?? "",
+                    status = best.contact ? "Contact" : best.visibility == (int)CrossingIndex.Exposure.ConfirmedVisible ? "Confirmed External" : best.visibility == (int)CrossingIndex.Exposure.Open ? "Likely External" : best.visibility == (int)CrossingIndex.Exposure.Uncertain ? "Unsure" : "Likely Internal",
                     bodyFoldSelfContact = best.bodyFoldSelfContact,
                     rootCauseHint = best.rootCauseHint ?? "",
                     depthMm = (float)Math.Round(best.depth, 2),
