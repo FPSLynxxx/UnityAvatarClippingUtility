@@ -1,0 +1,23 @@
+{
+  "name": "com.lynx.unity-avatar-clipping-utility",
+  "displayName": "Unity Avatar Clipping Utility (VRChat SDK3)",
+  "version": "1.0.0",
+  "license": "MIT",
+  "unity": "2022.3",
+  "description": "Universal, self-contained, nondestructive VRChat SDK3 Clipping Check & Clipping Review utility: exact triangle-triangle BVH intersection engine, Play Mode & Edit Mode pose/menu sweeps, logical pose-grouped gallery, unobstructed exterior camera framing, per-spot ignore rules, Cutout alpha-mask support, interactive HTML reports, and headless CrossingApi.",
+  "keywords": [
+    "vrchat",
+    "avatar",
+    "clipping",
+    "qa",
+    "editor-tool",
+    "sdk3"
+  ],
+  "author": {
+    "name": "FPSLynxxx"
+  },
+  "dependencies": {},
+  "vpmDependencies": {
+    "com.vrchat.avatars": ">=3.5.0"
+  }
+}
