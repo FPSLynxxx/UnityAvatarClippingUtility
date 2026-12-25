@@ -4,9 +4,10 @@
 
 Stop uploading to VRChat only to discover your leg pokes through your skirt when you sit down, or your shirt clips when you raise your arms. **Unity Avatar Clipping Utility** poses your avatar, flips through your Expression Menu outfits and sliders in Play Mode, shows you every visible clip in Scene View, explains *why* it is happening (weight mismatch, stretch, clearance, or deep-bend body fold), and copies a 1-click Blender script to select those exact vertices.
 
-> **100% Nondestructive & Visual-Only:** This tool never edits your meshes, materials, prefabs, animations, or scenes. Everything runs on temporary copies that clean up automatically.
+> **Disclaimer:** This tool is **100% AI-generated**, I have done as much testing as I can but there will always be edge cases and bugs which i will do my best to fix. 
+> Its findings may not be 100% accurate (false positives or missed clips can still happen depending on custom shaders, animations, or rig setup) — always verify spots visually in Play Mode and in-game before making changes.
 >
-> *Disclaimer: This project is vibecoded — always double-check findings visually in Play Mode and in-game before making changes.*
+> **100% Nondestructive & Visual-Only:** This tool never edits your meshes, materials, prefabs, animations, or scenes. Everything runs on temporary copies that clean up automatically.
 
 ---
 
