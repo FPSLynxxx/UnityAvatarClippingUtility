@@ -23,11 +23,12 @@ namespace VRChatTools.Crossings
 
         internal sealed class Options : GeometryCache
         {
-            internal bool Menu, Stress, Silent, CheckNearMiss, IncludeRigidProps, PhysBoneGravity;
+            internal bool Menu, Stress, Silent, CheckNearMiss, IncludeRigidProps, PhysBoneGravity, CheckClothingToClothing;
             internal bool ForceMenuTrials, CheckEmbedded = true, PairwiseCombos = true, TransitionPoses = true;
             internal float NearMissMm = 0.05f;
             internal int Budget = 12, Shape = -1, ReferenceSlot = -1, LayerSlot = -1;
             internal List<SkinnedMeshRenderer> ExtraBodies = new List<SkinnedMeshRenderer>();
+            internal List<SkinnedMeshRenderer> ExcludedClothToCloth = new List<SkinnedMeshRenderer>();
             internal HashSet<int> ExcludedRefSlots = new HashSet<int>();
             internal Region Focus;
             internal float CachedScale;

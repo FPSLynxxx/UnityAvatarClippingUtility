@@ -17,7 +17,7 @@ namespace VRChatTools.Crossings
 
         internal sealed class Region
         {
-            internal string Pose, Path, Bone;
+            internal string Pose, Path, SourcePath, Bone;
             internal int[] BodyVertices, LayerVertices;
             internal int BodyRendererIndex, RendererIndex;
             internal SkinnedMeshRenderer Renderer;
@@ -282,6 +282,7 @@ namespace VRChatTools.Crossings
             var uvCache=new Dictionary<Mesh,Vector2[]>();
             var restVertCache=new Dictionary<Mesh,Vector3[]>();
             var restBakedVertCache=new Dictionary<int,Vector3[]>();
+            var restLocalVertCache=new Dictionary<int,Vector3[]>();
             var restFrame=Matrix4x4.TRS(Root.transform.position,Root.transform.rotation,Vector3.one).inverse;
             var uv3Cache=new Dictionary<Mesh,List<Vector3>>();
             var submeshVertMap=new Dictionary<Mesh,int[]>();
@@ -782,7 +783,302 @@ namespace VRChatTools.Crossings
                             Winding=layerWinding, DepthMm=c.DepthMm,
                             Visibility=c.Vis, ViewDir=c.ViewDir, BodyRendererIndex=bi, Renderer=originals[i], RendererIndex=i,
                             LayerUv=probing ? null : LayerUv(layer.sharedMesh,layerIds,group), LayerRestPos=probing ? null : LayerRestPos(layer.sharedMesh,layerIds,group),
-                            Path=path, Bone=c.Bone, BodyVertices=c.BodyVerts, LayerVertices=c.LayerVerts, Cuts=group, SourceLines=c.Lines, LengthMm=c.LengthMm });
+                            Path=path, SourcePath="", Bone=c.Bone, BodyVertices=c.BodyVerts, LayerVertices=c.LayerVerts, Cuts=group, SourceLines=c.Lines, LengthMm=c.LengthMm });
+                    }
+                }
+
+                // Optional bidirectional Clothing-to-Clothing clipping pass (reuses already-baked meshes, BVHs, and LastPairs cache)
+                if (settings.CheckClothingToClothing && !merged && oi < 0 && settings.Focus == null && originals[bi] == Body && (probing || !segmentCapReached))
+                {
+                    var extraIdxSet = new HashSet<int>();
+                    if (settings.ExtraBodies != null)
+                        foreach (var eb in settings.ExtraBodies)
+                        {
+                            int ebi = eb ? Array.IndexOf(originals, eb) : -1;
+                            if (ebi >= 0) extraIdxSet.Add(ebi);
+                        }
+                    if (settings.ExcludedClothToCloth != null)
+                        foreach (var ec in settings.ExcludedClothToCloth)
+                        {
+                            int eci = ec ? Array.IndexOf(originals, ec) : -1;
+                            if (eci >= 0) extraIdxSet.Add(eci);
+                        }
+                    var garmentIndices = new List<int>();
+                    for (int g = 0; g < targets.Length; g++)
+                    {
+                        if (g == bi || trees[g] == null || extraIdxSet.Contains(g) || originals[g] == Body) continue;
+                        if (trees[g].Count > 0) garmentIndices.Add(g);
+                    }
+                    bool isRestPoseC2C = title.IndexOf("01_Rest_BindPose", StringComparison.OrdinalIgnoreCase) >= 0
+                        || title.IndexOf("proxy_tpose", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                    for (int ga = 0; ga < garmentIndices.Count; ga++)
+                    {
+                        if (!probing && segmentCapReached) break;
+                        int a = garmentIndices[ga];
+                        var targetA = targets[a];
+                        var treeA = trees[a];
+                        var idsA = indices[a];
+                        if (!cachedPaths.TryGetValue(originals[a].transform, out var pathA))
+                            cachedPaths[originals[a].transform] = pathA = AnimationUtility.CalculateTransformPath(originals[a].transform, Root.transform);
+
+                        for (int gb = ga + 1; gb < garmentIndices.Count; gb++)
+                        {
+                            if (!probing && segmentCapReached) break;
+                            int b = garmentIndices[gb];
+                            if (probing && probeRenderers != null && !probeRenderers.Contains(a) && !probeRenderers.Contains(b)) continue;
+                            var targetB = targets[b];
+                            var treeB = trees[b];
+                            var idsB = indices[b];
+                            if (!cachedPaths.TryGetValue(originals[b].transform, out var pathB))
+                                cachedPaths[originals[b].transform] = pathB = AnimationUtility.CalculateTransformPath(originals[b].transform, Root.transform);
+
+                            List<Cut> ccCuts;
+                            var ccKey = (a, idsA.Length, b, idsB.Length);
+                            if (!treeA.Overlaps(treeB))
+                            {
+                                ccCuts = EmptyCuts;
+                                if (!probing) BroadphaseSkipped++;
+                            }
+                            else if (cache.LastPairs.TryGetValue(ccKey, out var cachedCC) && cachedCC.Body == treeA && cachedCC.Layer == treeB)
+                            {
+                                ccCuts = cachedCC.Cuts;
+                                if (!probing) ReusedPairs++;
+                            }
+                            else
+                            {
+                                int remaining = probing ? PerPairSegmentLimit : (MaxScanSegments - totalCuts);
+                                if (!probing && remaining <= 0)
+                                {
+                                    segmentCapReached = true;
+                                    Missing(FormattableString.Invariant($"Scan segment cap ({MaxScanSegments:N0}) reached during {title} (clothing-to-clothing) — remaining pairs skipped."));
+                                    break;
+                                }
+                                int pairLimit = Math.Min(PerPairSegmentLimit, remaining);
+                                var clippedB = CrossingIndex.SnapshotInBounds(points[b], idsB, treeA.BoundsMin, treeA.BoundsMax);
+                                bool truncCC = false;
+                                ccCuts = clippedB.Length == 0 ? EmptyCuts : treeA.Intersect(clippedB, pairLimit, out truncCC);
+                                if (!truncCC)
+                                {
+                                    if (cache.LastPairs.Count >= 256) cache.LastPairs.Clear();
+                                    cache.LastPairs[ccKey] = (treeA, treeB, ccCuts);
+                                }
+                                if (!probing)
+                                {
+                                    totalCuts += ccCuts.Count;
+                                    if (truncCC)
+                                    {
+                                        if (totalCuts >= MaxScanSegments || pairLimit < PerPairSegmentLimit)
+                                        {
+                                            segmentCapReached = true;
+                                            Missing(FormattableString.Invariant($"Scan segment cap ({MaxScanSegments:N0}) reached at {title} / {pathA} <-> {pathB} — remaining pairs skipped."));
+                                        }
+                                        else
+                                        {
+                                            Missing(FormattableString.Invariant($"Per-pair segment cap ({PerPairSegmentLimit:N0}) reached on {title} / {pathA} <-> {pathB} — seam sampled partially."));
+                                        }
+                                    }
+                                }
+                            }
+                            if (!probing)
+                            {
+                                Pairs++;
+                                Tested.Add((title, b, pathB, ccCuts.Count));
+                                Coverage.Add($"{title} | #{a} {pathA} <-> #{b} {pathB} | {treeA.Count} x {treeB.Count} triangles | {ccCuts.Count} segments");
+                            }
+                            if (ccCuts.Count == 0) continue;
+
+                            var ccJobs = new List<(bool Contact, List<Cut> Group)>();
+                            var ccByContact = ccCuts.GroupBy(c => CrossingIndex.Incidental(
+                                CrossingIndex.Anchor(parts[a], idsA, c.Body.Id),
+                                CrossingIndex.Anchor(parts[b], idsB, c.Layer.Id)));
+                            foreach (var partition in ccByContact)
+                                foreach (var grp in CrossingIndex.Regions(partition.ToList(), idsA))
+                                    ccJobs.Add((partition.Key, grp));
+                            if (ccJobs.Count == 0) continue;
+
+                            float windA = targetA.localToWorldMatrix.determinant < 0 ? -1f : 1f;
+                            float windB = targetB.localToWorldMatrix.determinant < 0 ? -1f : 1f;
+                            if (!cachedDominantBones.TryGetValue(originals[a], out var bonesA))
+                                cachedDominantBones[originals[a]] = bonesA = Rig.PrecomputeDominantBones(targetA);
+                            if (!cachedDominantBones.TryGetValue(originals[b], out var bonesB))
+                                cachedDominantBones[originals[b]] = bonesB = Rig.PrecomputeDominantBones(targetB);
+                            if (!restLocalVertCache.TryGetValue(a, out var restLocalA))
+                                restLocalVertCache[a] = restLocalA = Bake(originals[a], scratch, Root.transform.worldToLocalMatrix);
+                            if (!restLocalVertCache.TryGetValue(b, out var restLocalB))
+                                restLocalVertCache[b] = restLocalB = Bake(originals[b], scratch, Root.transform.worldToLocalMatrix);
+                            if (targetA.sharedMesh != null && !restBakedVertCache.TryGetValue(a, out var restBakedA))
+                                restBakedVertCache[a] = restBakedA = (originals[a] && originals[a].sharedMesh) ? Bake(originals[a], scratch, restFrame) : null;
+                            if (targetB.sharedMesh != null && !restBakedVertCache.TryGetValue(b, out var restBakedB))
+                                restBakedVertCache[b] = restBakedB = (originals[b] && originals[b].sharedMesh) ? Bake(originals[b], scratch, restFrame) : null;
+
+                            for (int rj = 0; rj < ccJobs.Count; rj++)
+                            {
+                                var job = ccJobs[rj];
+                                var grpAB = job.Group;
+                                var grpBA = new List<Cut>(grpAB.Count);
+                                float depthAB = 0f, depthBA = 0f, lengthM = 0f;
+                                var regBounds = new Bounds(grpAB[0].Start, Vector3.zero);
+                                for (int k = 0; k < grpAB.Count; k++)
+                                {
+                                    var c0 = grpAB[k];
+                                    var cSw = new Cut(c0.Layer, c0.Body, c0.Start, c0.End);
+                                    grpBA.Add(cSw);
+                                    regBounds.Encapsulate(c0.Start);
+                                    regBounds.Encapsulate(c0.End);
+                                    float d1 = CrossingIndex.Depth(c0, windB);
+                                    float d2 = CrossingIndex.Depth(cSw, windA);
+                                    if (d1 > depthAB) depthAB = d1;
+                                    if (d2 > depthBA) depthBA = d2;
+                                    lengthM += c0.Length;
+                                }
+
+                                // Determine TRUE inner vs outer garment at this region via outward-enclosure ray asymmetry
+                                // + Body proximity tie-breaker so a loose outer jacket is NEVER reported as "clipping +31 mm through"
+                                // a tight inner bodysuit underneath it.
+                                Vector3 nbPad = Vector3.one * (0.06f * Scale);
+                                var nbA = CrossingIndex.SnapshotInBounds(points[a], idsA, regBounds.min - nbPad, regBounds.max + nbPad);
+                                var nbB = CrossingIndex.SnapshotInBounds(points[b], idsB, regBounds.min - nbPad, regBounds.max + nbPad);
+                                int sampleA = Math.Min(24, nbA.Length), sampleB = Math.Min(24, nbB.Length);
+                                int hitsAtoB = 0, hitsBtoA = 0, bodyNearA = 0, bodyNearB = 0;
+                                float rayEps = 0.0005f * Scale, encRange = 0.12f * Scale;
+                                float bShell1 = 0.015f * Scale, bShell2 = 0.04f * Scale, bShell3 = 0.08f * Scale;
+                                for (int si = 0; si < sampleA; si++)
+                                {
+                                    var f = nbA[si * nbA.Length / sampleA];
+                                    Vector3 c = (f.A + f.B + f.C) * (1f / 3f);
+                                    Vector3 n = f.Normal * windA;
+                                    if (n.sqrMagnitude < 1e-6f) continue;
+                                    n.Normalize();
+                                    if (treeB.AnyHit(c + n * rayEps, n, encRange)) hitsAtoB++;
+                                    if (index.AnyHit(c - n * rayEps, -n, bShell1)) bodyNearA += 3;
+                                    else if (index.AnyHit(c - n * rayEps, -n, bShell2)) bodyNearA += 2;
+                                    else if (index.AnyHit(c - n * rayEps, -n, bShell3)) bodyNearA += 1;
+                                }
+                                for (int si = 0; si < sampleB; si++)
+                                {
+                                    var f = nbB[si * nbB.Length / sampleB];
+                                    Vector3 c = (f.A + f.B + f.C) * (1f / 3f);
+                                    Vector3 n = f.Normal * windB;
+                                    if (n.sqrMagnitude < 1e-6f) continue;
+                                    n.Normalize();
+                                    if (treeA.AnyHit(c + n * rayEps, n, encRange)) hitsBtoA++;
+                                    if (index.AnyHit(c - n * rayEps, -n, bShell1)) bodyNearB += 3;
+                                    else if (index.AnyHit(c - n * rayEps, -n, bShell2)) bodyNearB += 2;
+                                    else if (index.AnyHit(c - n * rayEps, -n, bShell3)) bodyNearB += 1;
+                                }
+                                float rateAtoB = sampleA > 0 ? (float)hitsAtoB / sampleA : 0f;
+                                float rateBtoA = sampleB > 0 ? (float)hitsBtoA / sampleB : 0f;
+                                float nearRateA = sampleA > 0 ? (float)bodyNearA / sampleA : 0f;
+                                float nearRateB = sampleB > 0 ? (float)bodyNearB / sampleB : 0f;
+
+                                bool flipToBA;
+                                if (rateAtoB > rateBtoA + 0.12f) flipToBA = false;      // B encloses A -> A is inner, B is outer
+                                else if (rateBtoA > rateAtoB + 0.12f) flipToBA = true;  // A encloses B -> B is inner, A is outer
+                                else if (nearRateA > nearRateB + 0.15f) flipToBA = false; // A sits closer to Body -> A is inner
+                                else if (nearRateB > nearRateA + 0.15f) flipToBA = true;  // B sits closer to Body -> B is inner
+                                else
+                                {
+                                    // Side-by-side equal-depth garments (e.g. belt/strap touching hem): pick smaller protrusion side
+                                    var visAB0 = ExposureOf(grpAB, sight, windA, windB, out _);
+                                    var visBA0 = ExposureOf(grpBA, sight, windB, windA, out _);
+                                    flipToBA = (visBA0 > visAB0) || (visBA0 == visAB0 && depthBA > depthAB + 0.05f);
+                                }
+
+                                int innerIdx = flipToBA ? b : a;
+                                int outerIdx = flipToBA ? a : b;
+                                var innerTarget = flipToBA ? targetB : targetA;
+                                var outerTarget = flipToBA ? targetA : targetB;
+                                var innerTree = flipToBA ? treeB : treeA;
+                                var outerTree = flipToBA ? treeA : treeB;
+                                var innerIds = flipToBA ? idsB : idsA;
+                                var outerIds = flipToBA ? idsA : idsB;
+                                var innerBones = flipToBA ? bonesB : bonesA;
+                                var innerRestLocal = flipToBA ? restLocalB : restLocalA;
+                                var outerRestBaked = flipToBA ? restBakedVertCache[a] : restBakedVertCache[b];
+                                var outerPosed = points[outerIdx];
+                                var innerPath = flipToBA ? pathB : pathA;
+                                var outerPath = flipToBA ? pathA : pathB;
+                                float innerWind = flipToBA ? windB : windA;
+                                float outerWind = flipToBA ? windA : windB;
+                                var chosenGroup = flipToBA ? grpBA : grpAB;
+                                var vis = ExposureOf(chosenGroup, sight, innerWind, outerWind, out var viewDir);
+                                float depthMm = flipToBA ? depthBA : depthAB;
+
+                                var lines = new Vector3[chosenGroup.Count * 2];
+                                var ivSet = new SortedSet<int>();
+                                var ovSet = new SortedSet<int>();
+                                var iPartCounts = new Dictionary<CrossingIndex.Part, int>();
+                                var oPartCounts = new Dictionary<CrossingIndex.Part, int>();
+                                for (int k = 0; k < chosenGroup.Count; k++)
+                                {
+                                    var cut = chosenGroup[k];
+                                    lines[2 * k] = cut.Body.Map(cut.Start, innerRestLocal, innerIds);
+                                    lines[2 * k + 1] = cut.Body.Map(cut.End, innerRestLocal, innerIds);
+                                    int is0 = 3 * cut.Body.Id, os0 = 3 * cut.Layer.Id;
+                                    for (int m = 0; m < 3; m++) { ivSet.Add(innerIds[is0 + m]); ovSet.Add(outerIds[os0 + m]); }
+                                    var ip = CrossingIndex.Anchor(parts[innerIdx], innerIds, cut.Body.Id);
+                                    if (ip != CrossingIndex.Part.Unknown) iPartCounts[ip] = iPartCounts.TryGetValue(ip, out int ic0) ? ic0 + 1 : 1;
+                                    var op = CrossingIndex.Anchor(parts[outerIdx], outerIds, cut.Layer.Id);
+                                    if (op != CrossingIndex.Part.Unknown) oPartCounts[op] = oPartCounts.TryGetValue(op, out int oc0) ? oc0 + 1 : 1;
+                                }
+                                var innerVerts = new int[ivSet.Count]; ivSet.CopyTo(innerVerts);
+                                var outerVerts = new int[ovSet.Count]; ovSet.CopyTo(outerVerts);
+                                string bone = innerVerts.GroupBy(v => innerBones[v]).OrderByDescending(g => g.Count())
+                                    .ThenBy(g => g.Key, StringComparer.Ordinal).First().Key;
+
+                                if (!job.Contact && vis == CrossingIndex.Exposure.Open && Filtered && !visibilityGap)
+                                {
+                                    if (CrossingIndex.VerifyRenderedVisibility(sight, innerTree, outerTree, regBounds.center, Math.Max(0.01f * Scale, regBounds.extents.magnitude), viewDir, Scale))
+                                        vis = CrossingIndex.Exposure.ConfirmedVisible;
+                                }
+                                float regDiamMm = regBounds.size.magnitude * 1000f;
+                                var iPart = iPartCounts.Count > 0 ? iPartCounts.OrderByDescending(kv => kv.Value).First().Key : CrossingIndex.Part.Unknown;
+                                var oPart = oPartCounts.Count > 0 ? oPartCounts.OrderByDescending(kv => kv.Value).First().Key : CrossingIndex.Part.Unknown;
+                                string contactKind = CrossingIndex.ClassifyContactKind(iPart, oPart, job.Contact, regDiamMm);
+                                float aoScore = 1f;
+                                if (!job.Contact && vis != CrossingIndex.Exposure.Blocked && Filtered && !visibilityGap && viewDir.sqrMagnitude > 1e-4f)
+                                    aoScore = CrossingIndex.ComputeHemisphericalAO(sight, regBounds.center + viewDir.normalized * (0.0005f * Scale), viewDir, 0.25f * Scale, samples: 12);
+                                bool closedLoop = CrossingIndex.IsClosedIntersectionLoop(chosenGroup, 0.002f * Scale, out _);
+                                float maxEdgeStrain = 0f;
+                                if (outerRestBaked != null && outerPosed != null && outerRestBaked.Length == outerPosed.Length)
+                                {
+                                    int step = Math.Max(1, chosenGroup.Count / 24);
+                                    for (int gk = 0; gk < chosenGroup.Count; gk += step)
+                                    {
+                                        int lf = 3 * chosenGroup[gk].Layer.Id;
+                                        int v0 = outerIds[lf], v1 = outerIds[lf + 1], v2 = outerIds[lf + 2];
+                                        if (v0 < 0 || v1 < 0 || v2 < 0 || v0 >= outerPosed.Length || v1 >= outerPosed.Length || v2 >= outerPosed.Length) continue;
+                                        float e0r = (outerRestBaked[v1] - outerRestBaked[v0]).magnitude, e0p = (outerPosed[v1] - outerPosed[v0]).magnitude;
+                                        float e1r = (outerRestBaked[v2] - outerRestBaked[v1]).magnitude, e1p = (outerPosed[v2] - outerPosed[v1]).magnitude;
+                                        float e2r = (outerRestBaked[v0] - outerRestBaked[v2]).magnitude, e2p = (outerPosed[v0] - outerPosed[v2]).magnitude;
+                                        if (e0r > 1e-5f) maxEdgeStrain = Math.Max(maxEdgeStrain, (e0p - e0r) / e0r);
+                                        if (e1r > 1e-5f) maxEdgeStrain = Math.Max(maxEdgeStrain, (e1p - e1r) / e1r);
+                                        if (e2r > 1e-5f) maxEdgeStrain = Math.Max(maxEdgeStrain, (e2p - e2r) / e2r);
+                                    }
+                                    if (isRestPoseC2C) maxEdgeStrain = 0f;
+                                }
+
+                                string innerDisp = CrossingReport.Friendly((innerPath ?? "").Split('/').Last());
+                                string outerDisp = CrossingReport.Friendly((outerPath ?? "").Split('/').Last());
+                                string subAttr = AttributeLayerSubmesh(outerTarget, outerTarget.sharedMesh, outerIds, chosenGroup);
+                                string rcHint = DiagnoseRootCause(innerTarget, outerTarget, innerVerts, outerVerts, skeleton, false, "", innerDisp, outerDisp);
+                                if (maxEdgeStrain >= 0.25f)
+                                    rcHint = (string.IsNullOrEmpty(rcHint) ? "" : rcHint + " · ") + FormattableString.Invariant($"High garment stretch (+{maxEdgeStrain * 100f:F0}% edge strain) — check weight painting/joint falloff.");
+
+                                (probeOut ?? Results).Add(new Region
+                                {
+                                    Pose = title, State = state, Contact = job.Contact, ContactKind = contactKind, SubmeshAttr = subAttr,
+                                    BodyFoldSelfContact = false, ClosedLoop = closedLoop, AoScore = aoScore, EdgeStrain = maxEdgeStrain, RootCauseHint = rcHint,
+                                    Winding = outerWind, DepthMm = depthMm,
+                                    Visibility = vis, ViewDir = viewDir, BodyRendererIndex = innerIdx, Renderer = originals[outerIdx], RendererIndex = outerIdx,
+                                    LayerUv = probing ? null : LayerUv(outerTarget.sharedMesh, outerIds, chosenGroup),
+                                    LayerRestPos = probing ? null : LayerRestPos(outerTarget.sharedMesh, outerIds, chosenGroup),
+                                    Path = outerPath, SourcePath = innerPath, Bone = bone,
+                                    BodyVertices = innerVerts, LayerVertices = outerVerts, Cuts = chosenGroup, SourceLines = lines, LengthMm = lengthM * 1000f
+                                });
+                            }
+                        }
                     }
                 }
 
@@ -971,7 +1267,7 @@ namespace VRChatTools.Crossings
             return 0;
         }
 
-        static string DiagnoseRootCause(SkinnedMeshRenderer body, SkinnedMeshRenderer layer, int[] bodyVerts, int[] layerVerts, Dictionary<Transform, CrossingIndex.Part> skeleton, bool bodyFold, string foldPair)
+        static string DiagnoseRootCause(SkinnedMeshRenderer body, SkinnedMeshRenderer layer, int[] bodyVerts, int[] layerVerts, Dictionary<Transform, CrossingIndex.Part> skeleton, bool bodyFold, string foldPair, string innerLabel = "Body", string outerLabel = "garment")
         {
             if (bodyFold)
                 return $"Body fold self-contact ({foldPair}) — body self-intersects in deep bend; prefer alpha mask over pushing garment";
@@ -985,7 +1281,7 @@ namespace VRChatTools.Crossings
             int bSide = BoneSideSign(topBody.Key, skeleton);
             int lSide = BoneSideSign(topLayer.Key, skeleton);
             if (bSide != 0 && lSide != 0 && bSide != lSide)
-                return FormattableString.Invariant($"Wrong-side bone weight: Body {topBody.Value * 100f:F0}% {bName} vs garment {topLayer.Value * 100f:F0}% {lName}");
+                return FormattableString.Invariant($"Wrong-side bone weight: {innerLabel} {topBody.Value * 100f:F0}% {bName} vs {outerLabel} {topLayer.Value * 100f:F0}% {lName}");
             // Compare by bone name as well as Transform reference so unmerged VRCFury/MA garment armatures match cleanly
             float layerOnBodyBone = 0f;
             if (!bwLayer.TryGetValue(topBody.Key, out layerOnBodyBone))
@@ -1003,10 +1299,10 @@ namespace VRChatTools.Crossings
                     dispB = $"{bName} ({topBody.Key.name})";
                     dispL = $"{lName} ({topLayer.Key.name})";
                 }
-                return FormattableString.Invariant($"Weight mismatch: Body {topBody.Value * 100f:F0}% {dispB} vs garment {layerOnBodyBone * 100f:F0}% {dispB} (top: {topLayer.Value * 100f:F0}% {dispL})");
+                return FormattableString.Invariant($"Weight mismatch: {innerLabel} {topBody.Value * 100f:F0}% {dispB} vs {outerLabel} {layerOnBodyBone * 100f:F0}% {dispB} (top: {topLayer.Value * 100f:F0}% {dispL})");
             }
             if (Math.Abs(topBody.Value - layerOnBodyBone) >= 0.15f)
-                return FormattableString.Invariant($"Weight falloff difference: Body {topBody.Value * 100f:F0}% {bName} vs garment {layerOnBodyBone * 100f:F0}% {bName}");
+                return FormattableString.Invariant($"Weight falloff difference: {innerLabel} {topBody.Value * 100f:F0}% {bName} vs {outerLabel} {layerOnBodyBone * 100f:F0}% {bName}");
             return FormattableString.Invariant($"Clearance / chord sag (matching weights: {topBody.Value * 100f:F0}% vs {layerOnBodyBone * 100f:F0}% {bName})");
         }
     }
@@ -1027,6 +1323,7 @@ namespace VRChatTools.Crossings
             public bool includeRigidProps = true;
             public bool skipAnatomy = true;
             public bool checkNearMiss = false;
+            public bool checkClothingToClothing = false;
             public bool respectSavedRules = true;
             public bool publishToReview = true;
             public bool includeUncertain = false;
@@ -1054,7 +1351,7 @@ namespace VRChatTools.Crossings
         public sealed class SpotSummary
         {
             public int site, poseCount;
-            public string garment, path, bone, pose, poseGroup, toggle, status, rootCauseHint;
+            public string garment, innerGarment, path, bone, pose, poseGroup, toggle, status, rootCauseHint;
             public bool bodyFoldSelfContact;
             public float depthMm, seamMm;
         }
@@ -1077,7 +1374,7 @@ namespace VRChatTools.Crossings
         public sealed class SpotDetailJson
         {
             public bool ok;
-            public string error, toolVersion, avatar, garment, path, bone, worstPose, poseGroup, toggle, status, rootCauseHint;
+            public string error, toolVersion, avatar, garment, innerGarment, path, bone, worstPose, poseGroup, toggle, status, rootCauseHint;
             public bool bodyFoldSelfContact;
             public int site, poseCount;
             public float depthMm, seamMm;
@@ -1146,6 +1443,18 @@ namespace VRChatTools.Crossings
                 }
             }
 
+            string excC2CRaw = CrossingInspector.GetAvatarPrefString(avatar.name, "ExcludedC2C");
+            if (!string.IsNullOrEmpty(excC2CRaw))
+            {
+                opts.ExcludedClothToCloth.Clear();
+                foreach (var p in excC2CRaw.Split('\n'))
+                {
+                    var tr = string.IsNullOrEmpty(p) ? null : avatar.transform.Find(p.Trim());
+                    var smr = tr ? tr.GetComponent<SkinnedMeshRenderer>() : null;
+                    if (smr && !opts.ExcludedClothToCloth.Contains(smr)) opts.ExcludedClothToCloth.Add(smr);
+                }
+            }
+
             string ebRaw = CrossingInspector.GetAvatarPrefString(avatar.name, "ExtraBodies");
             if (!string.IsNullOrEmpty(ebRaw))
             {
@@ -1199,6 +1508,7 @@ namespace VRChatTools.Crossings
                     site = r.site,
                     poseCount = item.PoseCount,
                     garment = CrossingReport.Friendly((r.path ?? "").Split('/').Last()),
+                    innerGarment = string.IsNullOrEmpty(r.sourcePath) ? "" : CrossingReport.Friendly(r.sourcePath.Split('/').Last()),
                     path = r.path,
                     bone = CrossingReport.Friendly(r.bone, true),
                     pose = CrossingReport.PoseName(r.pose),
@@ -1263,6 +1573,7 @@ namespace VRChatTools.Crossings
                     includeRigidProps: req.includeRigidProps,
                     skipAnatomy: req.skipAnatomy,
                     checkNearMiss: req.checkNearMiss,
+                    checkClothingToClothing: req.checkClothingToClothing,
                     minDepthMm: req.minDepthMm,
                     exportHtml: req.exportHtml,
                     onlyLayerName: string.IsNullOrEmpty(req.onlyLayerName) ? null : req.onlyLayerName,
@@ -1286,6 +1597,7 @@ namespace VRChatTools.Crossings
             bool includeRigidProps = true,
             bool skipAnatomy = true,
             bool checkNearMiss = false,
+            bool checkClothingToClothing = false,
             float minDepthMm = 0.15f,
             bool exportHtml = false,
             string onlyLayerName = null,
@@ -1323,7 +1635,8 @@ namespace VRChatTools.Crossings
                     Menu = sweepMenu,
                     Budget = EditorApplication.isPlaying ? 200 : 12,
                     IncludeRigidProps = includeRigidProps,
-                    CheckNearMiss = checkNearMiss
+                    CheckNearMiss = checkNearMiss,
+                    CheckClothingToClothing = checkClothingToClothing
                 };
                 List<SkinnedMeshRenderer> manualExclusions = null;
                 if (respectSavedRules) LoadSavedInspectorRules(avatar, body, opts, out manualExclusions);
@@ -1395,6 +1708,7 @@ namespace VRChatTools.Crossings
                     site = site,
                     poseCount = poses.Length,
                     garment = CrossingReport.Friendly((best.path ?? "").Split('/').Last()),
+                    innerGarment = string.IsNullOrEmpty(best.sourcePath) ? "" : CrossingReport.Friendly(best.sourcePath.Split('/').Last()),
                     path = best.path,
                     bone = CrossingReport.Friendly(best.bone, true),
                     worstPose = CrossingReport.PoseName(best.pose),
@@ -1636,6 +1950,7 @@ namespace VRChatTools.Crossings
                 bool respectRules = !HasFlag("-clippingNoRules");
                 bool includeUncertain = HasFlag("-clippingIncludeUncertain");
                 bool checkNearMiss = HasFlag("-clippingNearMiss");
+                bool checkClothToCloth = HasFlag("-clippingClothToCloth");
                 bool html = HasFlag("-clippingHtml");
                 bool failOnClip = HasFlag("-clippingFailOnClip");
                 bool failOnUncertain = HasFlag("-clippingFailOnUncertain");
@@ -1663,6 +1978,7 @@ namespace VRChatTools.Crossings
                     extended: extended,
                     sweepMenu: sweepMenu,
                     checkNearMiss: checkNearMiss,
+                    checkClothingToClothing: checkClothToCloth,
                     minDepthMm: minDepth,
                     exportHtml: html,
                     onlyLayerName: layerName,

@@ -781,6 +781,27 @@ namespace VRChatTools.Crossings
                                 if(!LayerFilter.AtTarget(GetCurrentVal(ef.LiveKey),ef.TargetVal)) { allHeld=false; break; }
                             }
                             if(!allHeld) continue;
+                            // Also guard against transitive Parameter Driver side effects activating mutually exclusive controls
+                            bool comboConflict=false;
+                            var activePairs = useGm
+                                ? fullGmSnap.Keys.Select(k=>(Key:k, Val:GetCurrentVal(k))).Where(x=>Mathf.Abs(x.Val)>.5f).ToArray()
+                                : ownEmu.SnapshotAllParameters().Select(kv=>(Key:kv.Key, Val:kv.Value)).Where(x=>Mathf.Abs(x.Val)>.5f).ToArray();
+                            for(int ai=0;ai<activePairs.Length && !comboConflict;ai++)
+                            {
+                                string nA=activePairs[ai].Key.Substring(activePairs[ai].Key.LastIndexOf('/')+1);
+                                for(int bi2=ai+1;bi2<activePairs.Length;bi2++)
+                                {
+                                    string nB=activePairs[bi2].Key.Substring(activePairs[bi2].Key.LastIndexOf('/')+1);
+                                    if(know.AreValuesMutuallyExclusive(activePairs[ai].Key,activePairs[ai].Val,activePairs[bi2].Key,activePairs[bi2].Val)
+                                        || know.AreValuesMutuallyExclusive(nA,activePairs[ai].Val,nB,activePairs[bi2].Val))
+                                    { comboConflict=true; break; }
+                                }
+                            }
+                            if(comboConflict)
+                            {
+                                Coverage.Add("Skipped conflicting Play Mode state: "+pLabel);
+                                continue;
+                            }
                             if(!settings.ForceMenuTrials && pState!=null && seen.ContainsKey(pState)) continue;
                             Coverage.Add("Tested interaction combo: "+pLabel);
                             int beforeRaw=Results.Count;

@@ -18,6 +18,7 @@ namespace VRChatTools.Crossings
         [SerializeField] int detailsFocusSite = 0;
         [SerializeField] int coverageFilterMode = 0; // 0=Crossings, 1=Skips & Gaps, 2=All Pairs, 3=Raw Log
         [SerializeField] int controlsFilterMode = 0; // 0=Tested, 1=Skipped, 2=Deferred/Gaps, 3=All
+        [SerializeField] int detailsPairFilter = 0;  // 0=All, 1=Body to Clothes, 2=Clothes to Clothes
         [SerializeField] bool reviewFiltersExpanded = false;
         string detailsQuery = "";
 
@@ -79,6 +80,27 @@ namespace VRChatTools.Crossings
                     34f,
                     accentActive: true);
                 visBar.Add(visSeg);
+
+                var ptCounts = r.UiPairTypeCounts;
+                var pairSeg = UI.Segmented(
+                    new[]
+                    {
+                        $"All ({ptCounts[0]})",
+                        $"Body to Clothes ({ptCounts[1]})",
+                        $"Clothes to Clothes ({ptCounts[2]})"
+                    },
+                    new[]
+                    {
+                        "Show both Body-to-Clothes and Clothes-to-Clothes spots.",
+                        "Show only Body-to-Clothes clipping spots (skin poking through garments).",
+                        "Show only Clothes-to-Clothes clipping spots (one garment poking through another)."
+                    },
+                    Mathf.Clamp(r.UiPairTypeFilter, 0, 2),
+                    idx => { if (idx != r.UiPairTypeFilter) r.UiSetPairTypeFilter(idx); },
+                    26f);
+                pairSeg.style.marginTop = 6f;
+                visBar.Add(pairSeg);
+
                 host.Add(visBar);
             }
 
@@ -143,10 +165,10 @@ namespace VRChatTools.Crossings
             if (data.pairs == 0 || data.gaps > 0)
             {
                 string gapTxt = data.pairs == 0 ? "No surface pairs were tested." : $"{data.gaps} test(s) hit a budget cap or warmup gap.";
-                scroll.Add(UI.Banner(gapTxt, UI.Tone.Warning, "View Coverage", () => { activeWorkbenchTab = 2; detailsSubTab = 4; RebuildUi(); }));
+                scroll.Add(UI.Banner(gapTxt, UI.Tone.Warning, "View Coverage", () => { r.UiLeaveReviewMode(); activeWorkbenchTab = 2; detailsSubTab = 4; RebuildUi(); }));
             }
             if (data.embeddedHits > 0)
-                scroll.Add(UI.Banner($"{data.embeddedHits} fully embedded protrusion hit(s) detected without a crossing seam.", UI.Tone.Warning, "See Coverage", () => { activeWorkbenchTab = 2; detailsSubTab = 4; RebuildUi(); }));
+                scroll.Add(UI.Banner($"{data.embeddedHits} fully embedded protrusion hit(s) detected without a crossing seam.", UI.Tone.Warning, "See Coverage", () => { r.UiLeaveReviewMode(); activeWorkbenchTab = 2; detailsSubTab = 4; RebuildUi(); }));
 
             if (!string.IsNullOrEmpty(r.UiLocationMessage) || !string.IsNullOrEmpty(r.UiLastMutedRule))
             {
@@ -504,6 +526,15 @@ namespace VRChatTools.Crossings
             pSeam.style.marginRight = 4f; pSeam.style.marginBottom = 4f;
             pills.Add(pSeam);
 
+            bool isClothToCloth = !string.IsNullOrEmpty(row.sourcePath);
+            string innerName = isClothToCloth ? CrossingReport.Friendly(row.sourcePath.Split('/').Last()) : CrossingReport.Friendly(data.reference);
+            if (isClothToCloth)
+            {
+                var pC2C = UI.Pill($"Cloth ↔ Cloth · {innerName}", UI.Tone.Accent, $"Clothing-to-clothing clip: {innerName} poking through {item.name}.");
+                pC2C.style.marginRight = 4f; pC2C.style.marginBottom = 4f;
+                pills.Add(pC2C);
+            }
+
             if (row.closedLoop) { var p = UI.Pill("Closed Loop", UI.Tone.Neutral); p.style.marginRight = 4f; p.style.marginBottom = 4f; pills.Add(p); }
             if (row.edgeStrain >= 0.12f) { var p = UI.Pill(FormattableString.Invariant($"Stretch +{row.edgeStrain * 100f:F0}%"), UI.Tone.Warning); p.style.marginRight = 4f; p.style.marginBottom = 4f; pills.Add(p); }
             if (row.aoScore > 0f && row.aoScore < 0.999f) { var p = UI.Pill($"AO {Mathf.RoundToInt(row.aoScore * 100f)}%", UI.Tone.Neutral); p.style.marginRight = 4f; p.style.marginBottom = 4f; pills.Add(p); }
@@ -524,13 +555,14 @@ namespace VRChatTools.Crossings
                 spotCard.Add(UI.Banner($"Diagnosis: {row.rootCauseHint}", UI.Tone.Accent));
 
             int rowCat = r.UiCategoryOf(row);
+            string subjectText = isClothToCloth ? $"{innerName} may poke through {item.name}" : $"Skin ({innerName}) may show through {item.name}";
             string plainDesc = rowCat == 0
-                ? $"Skin ({CrossingReport.Friendly(data.reference)}) may show through {item.name} around the {CrossingReport.Friendly(row.bone, true)} during '{CrossingReport.PoseName(row.pose)}'."
+                ? $"{subjectText} around the {CrossingReport.Friendly(row.bone, true)} during '{CrossingReport.PoseName(row.pose)}'."
                 : rowCat == 1
-                    ? $"Possible poke-through on {item.name} — check whether transparency or shading shows this spot."
+                    ? $"Possible poke-through on {item.name}{(isClothToCloth ? $" from {innerName}" : "")} — check whether transparency or shading shows this spot."
                     : rowCat == 2
                         ? "Hidden behind another outfit layer. Orbit the camera if you want to inspect it."
-                        : "Two body parts touching in this pose (usually normal incidental contact).";
+                        : "Two surfaces touching in this pose (usually normal incidental contact).";
             spotCard.Add(UI.Body(plainDesc, 12f, UI.TextPrimary));
 
             // Pose switcher when multiple poses match this site
@@ -568,7 +600,8 @@ namespace VRChatTools.Crossings
             // Quick creator tools row (4 equally sized outlined buttons)
             var toolsRow = UI.Row(6f, false, Align.Center);
             toolsRow.style.marginTop = 8f;
-            var bGar = UI.Btn("Select Garment", () => r.UiSelectGarmentOrBone(row, false), UI.BtnVariant.Secondary, "Select and ping this garment in the Hierarchy.", 26f, 11f);
+            var bGar = UI.Btn(isClothToCloth ? "Select Both" : "Select Garment", () => r.UiSelectGarmentOrBone(row, false), UI.BtnVariant.Secondary,
+                isClothToCloth ? $"Select both {item.name} and {innerName} in the Hierarchy." : "Select and ping this garment in the Hierarchy.", 26f, 11f);
             var bBone = UI.Btn("Select Bone", () => r.UiSelectGarmentOrBone(row, true), UI.BtnVariant.Secondary, "Select and ping the closest body bone.", 26f, 11f);
             var bBlend = UI.Btn("Copy Blender Script", () =>
             {
@@ -605,7 +638,9 @@ namespace VRChatTools.Crossings
             {
                 var mSpot = UI.Btn("Ignore Spot (I)", () => r.UiMuteAndAdvance(CrossingReport.SpotRule(row), $"this spot on {r.UiItemName(row)} ({CrossingReport.Friendly(row.bone, true)})"), UI.BtnVariant.Secondary, "Mute only this specific spot (within 4.5 cm) across future scans (shortcut: I).", 26f, 11f);
                 var mBone = UI.Btn("Ignore Bone", () => r.UiMuteAndAdvance($"B:{row.bone}", $"{CrossingReport.Friendly(row.bone, true)} on all garments"), UI.BtnVariant.Secondary, "Mute this bone across all garments.", 26f, 11f);
-                var mGar = UI.Btn("Ignore Garment", () => r.UiMuteAndAdvance($"G:{row.path}", $"{r.UiItemName(row)} (entire garment)"), UI.BtnVariant.Secondary, "Mute all spots on this garment.", 26f, 11f);
+                var mGar = isClothToCloth
+                    ? UI.Btn("Ignore Pair", () => r.UiMuteAndAdvance(CrossingReport.PairRule(row), $"{r.UiItemName(row)} ↔ {innerName} pair"), UI.BtnVariant.Secondary, $"Mute all cloth-to-cloth spots between {r.UiItemName(row)} and {innerName} (keeps Body checks active).", 26f, 11f)
+                    : UI.Btn("Ignore Garment", () => r.UiMuteAndAdvance($"G:{row.path}", $"{r.UiItemName(row)} (entire garment)"), UI.BtnVariant.Secondary, "Mute all spots on this garment.", 26f, 11f);
                 mSpot.style.flexGrow = 1; mSpot.style.flexBasis = 0; mSpot.style.minWidth = 0f; mSpot.style.marginRight = 6f;
                 mBone.style.flexGrow = 1; mBone.style.flexBasis = 0; mBone.style.minWidth = 0f; mBone.style.marginRight = 6f;
                 mGar.style.flexGrow = 1; mGar.style.flexBasis = 0; mGar.style.minWidth = 0f;
@@ -645,7 +680,7 @@ namespace VRChatTools.Crossings
                 p3d.style.marginRight = 6f;
                 botRow.Add(p3d);
             }
-            botRow.Add(UI.Btn("Measurements ›", () => { activeWorkbenchTab = 2; detailsSubTab = 1; detailsFocusSite = detailsSelectedSite = row.site; RebuildUi(); }, UI.BtnVariant.Secondary, "Jump to full per-pose depth, seam, and segment measurements for this site.", 22f, 11f));
+            botRow.Add(UI.Btn("Measurements ›", () => { r.UiLeaveReviewMode(); activeWorkbenchTab = 2; detailsSubTab = 1; detailsFocusSite = detailsSelectedSite = row.site; RebuildUi(); }, UI.BtnVariant.Secondary, "Jump to full per-pose depth, seam, and segment measurements for this site.", 22f, 11f));
             actCard.Add(botRow);
             scroll.Add(actCard);
 
@@ -865,7 +900,9 @@ namespace VRChatTools.Crossings
 
                 var left = UI.Col(1f);
                 left.style.flexGrow = 1; left.style.flexShrink = 1;
-                left.Add(UI.Body($"{CrossingReport.Friendly((s.path ?? "").Split('/').Last())}  ·  {CrossingReport.Friendly(s.bone, true)}", 12.5f, UI.TextPrimary, true));
+                string sGar = CrossingReport.Friendly((s.path ?? "").Split('/').Last());
+                string sPair = string.IsNullOrEmpty(s.sourcePath) ? sGar : $"{sGar} ↔ {CrossingReport.Friendly(s.sourcePath.Split('/').Last())}";
+                left.Add(UI.Body($"{sPair}  ·  {CrossingReport.Friendly(s.bone, true)}", 12.5f, UI.TextPrimary, true));
                 left.Add(UI.Subtle($"Site #{s.site}  ·  {CrossingReport.PoseName(s.pose)}  ·  {s.seam:F1} mm seam"));
                 row.Add(left);
 
@@ -884,10 +921,28 @@ namespace VRChatTools.Crossings
 
         void BuildDetailsSites(VisualElement scroll, CrossingReport r, CrossingReport.Data data, Func<string, bool> matches)
         {
-            var rows = string.IsNullOrEmpty(detailsQuery)
+            var baseRows = string.IsNullOrEmpty(detailsQuery)
                 ? r.UiSites
-                : data.rows.Where(x => matches($"{x.pose} {CrossingReport.PoseName(x.pose)} {x.path} {x.bone} {CrossingReport.Friendly(x.bone, true)} {x.evidence}"))
+                : data.rows.Where(x => matches($"{x.pose} {CrossingReport.PoseName(x.pose)} {x.path} {x.sourcePath} {x.bone} {CrossingReport.Friendly(x.bone, true)} {x.evidence}"))
                     .GroupBy(x => x.site).Select(g => g.OrderByDescending(x => x.visibility).ThenByDescending(x => CrossingReport.DepthBucket(x.depth)).ThenBy(x => CrossingReport.ToggleTermCount(x.pose)).ThenByDescending(x => x.depth).First()).ToArray();
+            int dBodyCnt = baseRows.Count(x => string.IsNullOrEmpty(x.sourcePath));
+            int dC2CCnt = baseRows.Length - dBodyCnt;
+            var dPairSeg = UI.Segmented(
+                new[] { $"All ({baseRows.Length})", $"Body to Clothes ({dBodyCnt})", $"Clothes to Clothes ({dC2CCnt})" },
+                new[] {
+                    "Show all clipping sites.",
+                    "Show only Body-to-Clothes sites.",
+                    "Show only Clothes-to-Clothes sites."
+                },
+                Mathf.Clamp(detailsPairFilter, 0, 2),
+                idx => { detailsPairFilter = idx; detailsPage = 0; RebuildUi(); },
+                25f);
+            dPairSeg.style.marginBottom = 8f;
+            scroll.Add(dPairSeg);
+
+            var rows = detailsPairFilter == 0 ? baseRows
+                : (detailsPairFilter == 1 ? baseRows.Where(x => string.IsNullOrEmpty(x.sourcePath)).ToArray()
+                : baseRows.Where(x => !string.IsNullOrEmpty(x.sourcePath)).ToArray());
             if (detailsFocusSite != 0)
             {
                 scroll.Add(UI.Banner($"Filtered to Site #{detailsFocusSite}", UI.Tone.Accent, "Show All Sites", () => { detailsFocusSite = 0; RebuildUi(); }));
@@ -924,7 +979,9 @@ namespace VRChatTools.Crossings
                 var head = UI.Row(6f, false, Align.Center);
                 var left = UI.Col(1f);
                 left.style.flexGrow = 1; left.style.flexShrink = 1;
-                left.Add(UI.Body($"{(expanded ? "▾" : "▸")}  {CrossingReport.Friendly((row.path ?? "").Split('/').Last())}  ·  {CrossingReport.Friendly(row.bone, true)}", 12.5f, UI.TextPrimary, true));
+                string rGar = CrossingReport.Friendly((row.path ?? "").Split('/').Last());
+                string rPair = string.IsNullOrEmpty(row.sourcePath) ? rGar : $"{rGar} ↔ {CrossingReport.Friendly(row.sourcePath.Split('/').Last())}";
+                left.Add(UI.Body($"{(expanded ? "▾" : "▸")}  {rPair}  ·  {CrossingReport.Friendly(row.bone, true)}", 12.5f, UI.TextPrimary, true));
                 left.Add(UI.Subtle($"Site #{row.site}  ·  {AmountText(occs.Length, "pose", "poses")}  ·  {row.evidence}"));
                 left.RegisterCallback<ClickEvent>(_ => { detailsSelectedSite = expanded ? 0 : siteId; RebuildUi(); });
                 head.Add(left);

@@ -139,7 +139,7 @@ namespace VRChatTools.Crossings
         [Serializable] internal sealed class Entry
         {
             public int site, occurrence, renderer, segments;
-            public string path, bone, pose, evidence, rootCauseHint, contactKind, submeshAttr;
+            public string path, sourcePath, bone, pose, evidence, rootCauseHint, contactKind, submeshAttr;
             public bool contact, bodyFoldSelfContact, closedLoop;
             public float depth, seam, aoScore, edgeStrain, posePersistence;
             public int visibility;
@@ -245,7 +245,7 @@ namespace VRChatTools.Crossings
                 var pLines=SamplePosedCuts(r.Cuts,segBudget,out var pc,out var prad,out var phas);
                 bool hasVd=r.ViewDir.sqrMagnitude>1e-4f;
                 return new Entry {
-                    site=i+1, occurrence=j, renderer=r.RendererIndex, path=r.Path, bone=r.Bone, pose=r.Pose,
+                    site=i+1, occurrence=j, renderer=r.RendererIndex, path=r.Path, sourcePath=r.SourcePath ?? "", bone=r.Bone, pose=r.Pose,
                     evidence=r.Evidence, contact=r.Contact, contactKind=r.ContactKind ?? "", submeshAttr=r.SubmeshAttr ?? "",
                     bodyFoldSelfContact=r.BodyFoldSelfContact, closedLoop=r.ClosedLoop, rootCauseHint=r.RootCauseHint ?? "",
                     visibility=(int)r.Visibility, segments=r.Cuts.Count,
@@ -364,6 +364,7 @@ namespace VRChatTools.Crossings
             UnityEditor.SceneManagement.EditorSceneManager.sceneClosing -= OnReviewSceneClosing;
             UnityEditor.SceneManagement.EditorSceneManager.sceneOpening -= OnReviewSceneOpening;
             ClearPosePreview();
+            RestorePreReviewCamera();
             HeadlessNotify = null;
             HeadlessChanged = null;
             SceneView.RepaintAll();
@@ -410,6 +411,7 @@ namespace VRChatTools.Crossings
             UnityEditor.SceneManagement.EditorSceneManager.sceneClosing-=OnReviewSceneClosing;
             UnityEditor.SceneManagement.EditorSceneManager.sceneOpening-=OnReviewSceneOpening;
             ClearPosePreview();
+            RestorePreReviewCamera();
             SceneView.RepaintAll();
         }
 
@@ -660,24 +662,37 @@ namespace VRChatTools.Crossings
             catch(Exception ex) { EditorUtility.DisplayDialog("Open Reports Folder","Could not open reports folder:\n"+ex.Message,"OK"); }
         }
 
+        static string RulePathKey(Entry e) =>
+            string.IsNullOrEmpty(e.sourcePath) ? (e.path ?? "") : $"{e.sourcePath}>{e.path}";
+
         internal static string SpotRule(Entry e)
         {
             if(e==null) return "";
+            string key=RulePathKey(e);
             if(e.hasArea)
             {
                 var ic=System.Globalization.CultureInfo.InvariantCulture;
-                return $"S:{e.path}|{e.bone}|{e.center.x.ToString("F3",ic)}|{e.center.y.ToString("F3",ic)}|{e.center.z.ToString("F3",ic)}";
+                return $"S:{key}|{e.bone}|{e.center.x.ToString("F3",ic)}|{e.center.y.ToString("F3",ic)}|{e.center.z.ToString("F3",ic)}";
             }
-            return $"P:{e.path}|{e.bone}";
+            return $"P:{key}|{e.bone}";
+        }
+
+        internal static string PairRule(Entry e)
+        {
+            if (e == null || string.IsNullOrEmpty(e.sourcePath)) return "";
+            string a = e.sourcePath, b = e.path ?? "";
+            return string.CompareOrdinal(a, b) <= 0 ? $"C:{a}>{b}" : $"C:{b}>{a}";
         }
 
         internal static bool MatchesRuleSet(Entry e,HashSet<string> rules)
         {
             if(e==null || rules==null || rules.Count==0) return false;
-            if(rules.Contains($"G:{e.path}") || rules.Contains($"B:{e.bone}") || rules.Contains($"P:{e.path}|{e.bone}"))
+            string key=RulePathKey(e);
+            if(rules.Contains($"G:{e.path}") || (!string.IsNullOrEmpty(e.sourcePath) && (rules.Contains($"G:{e.sourcePath}") || rules.Contains(PairRule(e))))
+                || rules.Contains($"B:{e.bone}") || rules.Contains($"P:{key}|{e.bone}"))
                 return true;
             if(!e.hasArea) return false;
-            string prefix=$"S:{e.path}|{e.bone}|";
+            string prefix=$"S:{key}|{e.bone}|";
             var ic=System.Globalization.CultureInfo.InvariantCulture;
             const System.Globalization.NumberStyles ns=System.Globalization.NumberStyles.Float;
             foreach(var r in rules)
@@ -698,13 +713,17 @@ namespace VRChatTools.Crossings
         internal static int RemoveMatchingRules(Entry e,HashSet<string> rules)
         {
             if(e==null || rules==null || rules.Count==0) return 0;
+            string key=RulePathKey(e);
             var toRemove=new List<string>();
             if(rules.Contains($"G:{e.path}")) toRemove.Add($"G:{e.path}");
+            if(!string.IsNullOrEmpty(e.sourcePath) && rules.Contains($"G:{e.sourcePath}")) toRemove.Add($"G:{e.sourcePath}");
+            string pr = PairRule(e);
+            if(!string.IsNullOrEmpty(pr) && rules.Contains(pr)) toRemove.Add(pr);
             if(rules.Contains($"B:{e.bone}")) toRemove.Add($"B:{e.bone}");
-            if(rules.Contains($"P:{e.path}|{e.bone}")) toRemove.Add($"P:{e.path}|{e.bone}");
+            if(rules.Contains($"P:{key}|{e.bone}")) toRemove.Add($"P:{key}|{e.bone}");
             if(e.hasArea)
             {
-                string prefix=$"S:{e.path}|{e.bone}|";
+                string prefix=$"S:{key}|{e.bone}|";
                 var ic=System.Globalization.CultureInfo.InvariantCulture;
                 const System.Globalization.NumberStyles ns=System.Globalization.NumberStyles.Float;
                 foreach(var r in rules)
@@ -723,21 +742,32 @@ namespace VRChatTools.Crossings
             return toRemove.Count;
         }
 
+        static string FormatRulePath(string rawPath)
+        {
+            if(string.IsNullOrEmpty(rawPath)) return "";
+            int gt=rawPath.IndexOf('>');
+            if(gt>0 && gt+1<rawPath.Length)
+                return $"{Friendly(rawPath.Substring(0,gt).Split('/').Last())} ↔ {Friendly(rawPath.Substring(gt+1).Split('/').Last())}";
+            return Friendly(rawPath.Split('/').Last());
+        }
+
         static string FormatRuleLabel(string rule)
         {
             if(string.IsNullOrEmpty(rule)) return "";
             if(rule.StartsWith("S:",StringComparison.Ordinal))
             {
                 var parts=rule.Substring(2).Split('|');
-                if(parts.Length>=2) return $"Spot: {Friendly(parts[0].Split('/').Last())} @ {Friendly(parts[1],true)}";
+                if(parts.Length>=2) return $"Spot: {FormatRulePath(parts[0])} @ {Friendly(parts[1],true)}";
             }
             if(rule.StartsWith("P:",StringComparison.Ordinal))
             {
                 var parts=rule.Substring(2).Split('|');
-                if(parts.Length>=2) return $"Bone on garment: {Friendly(parts[0].Split('/').Last())} @ {Friendly(parts[1],true)}";
+                if(parts.Length>=2) return $"Bone on garment: {FormatRulePath(parts[0])} @ {Friendly(parts[1],true)}";
             }
             if(rule.StartsWith("B:",StringComparison.Ordinal))
                 return $"Bone (all): {Friendly(rule.Substring(2),true)}";
+            if(rule.StartsWith("C:",StringComparison.Ordinal))
+                return $"Cloth pair: {FormatRulePath(rule.Substring(2))}";
             if(rule.StartsWith("G:",StringComparison.Ordinal))
                 return $"Garment: {Friendly(rule.Substring(2).Split('/').Last())}";
             return rule;

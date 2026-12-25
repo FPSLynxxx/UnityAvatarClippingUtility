@@ -20,7 +20,7 @@ Stop uploading to VRChat only to discover your leg pokes through your skirt when
 2. Add **Unity Avatar Clipping Utility (VRChat SDK3)** to your avatar project for automatic future updates.
 
 ### Option 2 — `.unitypackage` (Manual Install)
-1. Download **`UnityAvatarClippingUtility-v1.1.0.unitypackage`** from the [Releases](https://github.com/FPSLynxxx/UnityAvatarClippingUtility/releases) page.
+1. Download **`UnityAvatarClippingUtility-v1.2.0.unitypackage`** from the [Releases](https://github.com/FPSLynxxx/UnityAvatarClippingUtility/releases) page.
 2. Drag and drop it into your Unity Project window (or use `Assets -> Import Package -> Custom Package...`) and click **Import**.
 3. Everything installs cleanly into `Assets/UnityAvatarClippingUtility/Editor/`.
 
@@ -54,7 +54,7 @@ Stop uploading to VRChat only to discover your leg pokes through your skirt when
 
 ## Handy Features for Avatar Creators
 
-- **Actually Checks What Players Can See:** Filters out hidden internal overlaps behind opaque clothing, ignores harmless cross-limb contact (like hands resting on thighs), and respects **Poiyomi UDIM discards**, **Cutout alpha masks**, **opaque vs. lace/fishnet materials**, and **`d4rkAvatarOptimizer`** merged meshes.
+- **Actually Checks What Players Can See:** Filters out hidden internal overlaps behind opaque clothing, ignores harmless cross-limb contact (like hands resting on thighs), respects **Poiyomi UDIM discards**, **Cutout alpha masks**, **opaque vs. lace/fishnet materials**, and **`d4rkAvatarOptimizer`** merged meshes, and optionally checks **clothing-to-clothing clipping** (enabled by default in **Strict Pre-Upload**, or via the checkbox in Step 2).
 - **Smart Menu Sweeping & Exact Offending-Toggle Isolation:** Tests your outfit toggles and body/clothing radial sliders first, respects mutually exclusive outfit rules, skips pure color/hue/matcap toggles and locomotion-only menus (`GoGoLoco`, emotes) that the Pose Suite already tests, and automatically runs fast 1-leave-out isolation on multi-toggle combos so you see only the offending toggle(s). *(Need to check everything anyway? Turn on **Test cosmetic and duplicate states too**.)*
 - **Plain-English Exposure, Size & Root-Cause Hints:** Separates **Exposure** (`Confirmed External`, `Likely External`, `Unsure`, `Likely Internal`, `Contact`) from **Size** (`Major`, `Medium`, `Small`, `Grazing`) and diagnoses **weight-paint mismatch**, **wrong-side bone weight**, **high fabric stretch**, **tight clearance / chord sag**, or **deep-bend body fold**.
 - **Interactive Offline HTML Export:** Exports a self-contained single-file HTML report (Dark + Light mode, zero external dependencies) with embedded Normal | High-Contrast zoomable previews, `External / Unsure` filters, Cards & Table views, browser-saved fix check-offs, 1-click **Copy Blender Script**, and structured Garments, Poses, Coverage, and Controls tabs.

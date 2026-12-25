@@ -98,6 +98,23 @@ namespace VRChatTools.Crossings
         internal Item[] UiItems => items ?? Array.Empty<Item>();
         internal int[] UiCounts => counts ?? new int[4];
         internal int UiCategory => category;
+        internal int UiPairTypeFilter => pairTypeFilter;
+        internal bool UiHasClothToCloth => sites != null && sites.Any(s => !string.IsNullOrEmpty(s.sourcePath));
+        internal int[] UiPairTypeCounts
+        {
+            get
+            {
+                if (sites == null) return new[] { 0, 0, 0 };
+                int b = 0, c = 0;
+                for (int i = 0; i < sites.Length; i++)
+                {
+                    var s = sites[i];
+                    if (Category(s) != category || !PassesDepth(s)) continue;
+                    if (string.IsNullOrEmpty(s.sourcePath)) b++; else c++;
+                }
+                return new[] { b + c, b, c };
+            }
+        }
         internal int UiSelectedItem => selectedItem;
         internal int UiSpotIndex => spot;
         internal int UiVariantIndex => variant;
@@ -127,6 +144,7 @@ namespace VRChatTools.Crossings
         internal CrossingInspector UiOwner => owner;
 
         internal void UiSetCategory(int cat) { SetCategory(cat); if (poseGallery.Count > 0) SpawnPoseGallery(frameCamera: false); NotifyHostChanged(); }
+        internal void UiSetPairTypeFilter(int mode) { pairTypeFilter = Mathf.Clamp(mode, 0, 2); RefreshDepthFilter(); NotifyHostChanged(); }
         internal void UiPick(int itemIdx, int spotIdx) { Pick(itemIdx, spotIdx); NotifyHostChanged(); }
         internal void UiSelectVariant(int vi)
         {
@@ -139,8 +157,9 @@ namespace VRChatTools.Crossings
         }
         internal void UiSpawnGallery(bool frameCamera) { SpawnPoseGallery(frameCamera); NotifyHostChanged(); }
         internal void UiFocusGallery() { FocusPoseGallery(); }
-        internal void UiClearGallery() { ClearPosePreview(); NotifyHostChanged(); }
-        internal void UiClearSinglePreview() { ClearSinglePosePreview(); NotifyHostChanged(); }
+        internal void UiClearGallery() { ClearPosePreview(); RestorePreReviewCamera(); NotifyHostChanged(); }
+        internal void UiClearSinglePreview() { ClearSinglePosePreview(); if (poseGallery.Count == 0) RestorePreReviewCamera(); NotifyHostChanged(); }
+        internal void UiLeaveReviewMode() { RestorePreReviewCamera(); }
         internal void UiFocusSpotInPose(Entry row) { FocusSpotInPose(row); NotifyHostChanged(); }
         internal void UiSetGalleryPage(int nextPage) { galleryPage = nextPage; SpawnPoseGallery(frameCamera: false); NotifyHostChanged(); }
         internal void UiSetGalleryGarment(string path) { galleryGarmentFilter = path; galleryPage = 0; if (poseGallery.Count > 0) SpawnPoseGallery(frameCamera: false); NotifyHostChanged(); }
@@ -197,6 +216,7 @@ namespace VRChatTools.Crossings
             if (data == null || data.rows == null) return false;
             var best = data.rows.Where(r => r.site == siteId).OrderByDescending(r => r.visibility).ThenByDescending(r => r.depth).FirstOrDefault();
             if (best == null) return false;
+            if (!MatchesPairType(best)) { pairTypeFilter = 0; RefreshDepthFilter(); }
             int cat = Category(best);
             if (cat != category) SetCategory(cat);
             bool ok = JumpToEntry(best);
@@ -578,15 +598,22 @@ namespace VRChatTools.Crossings
             if(posePreviewHolder) holders.Add(posePreviewHolder);
             for(int i=0;i<poseGallery.Count;i++) if(poseGallery[i].holder) holders.Add(poseGallery[i].holder);
 
+            // When reviewing a Cloth-to-Cloth spot, highlight the inner garment in Magenta so it contrasts cleanly against the outer Cyan garment
+            string activeInnerLeaf = null;
+            if(selectedItem>=0 && variants!=null && variant>=0 && variant<variants.Length && !string.IsNullOrEmpty(variants[variant].sourcePath))
+                activeInnerLeaf = variants[variant].sourcePath.Split('/').Last();
+
             foreach(var h in holders)
             {
                 foreach(var mr in h.GetComponentsInChildren<MeshRenderer>(false))
                 {
                     if(!mr) continue;
                     var origMats=mr.sharedMaterials;
-                    bool isBody=string.Equals(mr.name,data.reference,StringComparison.Ordinal) || extraBodyNames.Contains(mr.name);
-                    if(isBody && !highContrastPreview && xrayPreview) continue; // X-Ray only: keep real body textures, make garments translucent!
-                    var targetMat=isBody ? bodyMat : layerMat;
+                    bool isInner = !string.IsNullOrEmpty(activeInnerLeaf)
+                        ? string.Equals(mr.name,activeInnerLeaf,StringComparison.Ordinal)
+                        : (string.Equals(mr.name,data.reference,StringComparison.Ordinal) || extraBodyNames.Contains(mr.name));
+                    if(isInner && !highContrastPreview && xrayPreview) continue; // X-Ray only: keep real inner textures, make outer garments translucent!
+                    var targetMat=isInner ? bodyMat : layerMat;
                     var hcMats=new Material[Math.Max(1,origMats.Length)];
                     for(int m=0;m<hcMats.Length;m++) hcMats[m]=targetMat;
                     MaterialPropertyBlock origRen=null;
@@ -621,6 +648,34 @@ namespace VRChatTools.Crossings
             posePreviewPoseKey=null;
             if(poseGallery.Count>0 && (highContrastPreview || xrayPreview)) ApplyHighContrastToPreviews();
             else SceneView.RepaintAll();
+        }
+
+        static bool hasSavedSceneCam;
+        static Vector3 savedCamPivot;
+        static Quaternion savedCamRot;
+        static float savedCamSize;
+        static bool savedCamOrtho;
+
+        static void CapturePreReviewCamera(SceneView scene = null)
+        {
+            if (hasSavedSceneCam) return;
+            var sv = scene ?? SceneView.lastActiveSceneView;
+            if (!sv) return;
+            savedCamPivot = sv.pivot;
+            savedCamRot = sv.rotation;
+            savedCamSize = sv.size;
+            savedCamOrtho = sv.orthographic;
+            hasSavedSceneCam = true;
+        }
+
+        internal static void RestorePreReviewCamera()
+        {
+            if (!hasSavedSceneCam) return;
+            hasSavedSceneCam = false;
+            var sv = SceneView.lastActiveSceneView;
+            if (!sv) return;
+            sv.LookAt(savedCamPivot, savedCamRot, savedCamSize, savedCamOrtho, instant: false);
+            sv.Repaint();
         }
 
         static void ClearPosePreview()
@@ -846,7 +901,7 @@ namespace VRChatTools.Crossings
                 if(frameCamera && hasBounds)
                 {
                     var scene=EnsureSceneViewVisible();
-                    if(scene) scene.Frame(combined,false);
+                    if(scene) { CapturePreReviewCamera(scene); scene.Frame(combined,false); }
                 }
                 SceneView.RepaintAll();
             }
@@ -873,7 +928,11 @@ namespace VRChatTools.Crossings
                 if(!hasBounds) { combined=b; hasBounds=true; }
                 else combined.Encapsulate(b);
             }
-            if(hasBounds) EnsureSceneViewVisible()?.Frame(combined,false);
+            if(hasBounds)
+            {
+                var sv=EnsureSceneViewVisible();
+                if(sv) { CapturePreReviewCamera(sv); sv.Frame(combined,false); }
+            }
             SceneView.RepaintAll();
         }
         static int Category(Entry e)=>e.contact ? 3 : e.visibility>=(int)CrossingIndex.Exposure.Open ? 0 :
@@ -882,10 +941,15 @@ namespace VRChatTools.Crossings
         static string ItemName(Entry e) => Friendly((e.path??"").Split('/').Last());
         static string Amount(int count,string singular,string plural)=>count+" "+(count==1?singular:plural);
 
+        int pairTypeFilter = 0; // 0=All, 1=Body to Clothes, 2=Clothes to Clothes
+        bool MatchesPairType(Entry e) =>
+            pairTypeFilter == 0 || (pairTypeFilter == 1 ? string.IsNullOrEmpty(e.sourcePath) : !string.IsNullOrEmpty(e.sourcePath));
+
         void PrepareReview()
         {
             minDepthMm=Mathf.Clamp(EditorPrefs.GetFloat(MinDepthPrefKey,.15f),0f,3f);
             showMuted=false;
+            pairTypeFilter=0;
             LoadReviewPrefs();
             LoadMutedRules();
             galleryGarmentFilter=null;
@@ -893,14 +957,14 @@ namespace VRChatTools.Crossings
             galleryPage=0;
             galleryDedupedPoses.Clear();
             details=false;
-            counts=Enumerable.Range(0,4).Select(i=>sites.Count(x=>Category(x)==i && PassesDepth(x))).ToArray();
+            counts=Enumerable.Range(0,4).Select(i=>sites.Count(x=>Category(x)==i && PassesDepth(x) && MatchesPairType(x))).ToArray();
             SetCategory(0);
         }
 
         void RefreshDepthFilter()
         {
             EditorPrefs.SetFloat(MinDepthPrefKey,minDepthMm);
-            counts=Enumerable.Range(0,4).Select(i=>sites.Count(x=>Category(x)==i && PassesDepth(x))).ToArray();
+            counts=Enumerable.Range(0,4).Select(i=>sites.Count(x=>Category(x)==i && PassesDepth(x) && MatchesPairType(x))).ToArray();
             bool hadGallery=poseGallery.Count>0;
             SetCategory(category);
             if(hadGallery) SpawnPoseGallery(frameCamera:false);
@@ -909,7 +973,7 @@ namespace VRChatTools.Crossings
         void SetCategory(int value)
         {
             category=value;
-            items=sites.Where(x=>Category(x)==category && PassesDepth(x)).GroupBy(x=>x.renderer)
+            items=sites.Where(x=>Category(x)==category && PassesDepth(x) && MatchesPairType(x)).GroupBy(x=>x.renderer)
                 .Select(g=>{
                     // Group spots contiguously by their primary pose (the exact pose Pick() opens) so Next spot
                     // iterates cleanly through all spots of Pose 1, then Pose 2, then Pose 3 without bouncing back and forth.
@@ -960,6 +1024,7 @@ namespace VRChatTools.Crossings
         {
             scene=scene ?? EnsureSceneViewVisible();
             if(!scene || !targetAvatar || row==null) return;
+            CapturePreReviewCamera(scene);
             scene.ShowTab();
             var srcAvatar=ResolveAvatarRoot(row);
             float height=srcAvatar ? CrossingRigSupport.ResolveAvatarHeightM(srcAvatar.gameObject) : 1.6f;
@@ -1059,7 +1124,7 @@ namespace VRChatTools.Crossings
             if(item<0)
             {
                 // Preserve an active Pose Gallery when returning to All items so user doesn't lose their spawned gallery!
-                if(poseGallery.Count==0) ClearPosePreview();
+                if(poseGallery.Count==0) { ClearPosePreview(); RestorePreReviewCamera(); }
                 else ClearSinglePosePreview();
                 SceneView.RepaintAll();
                 return;
@@ -1067,6 +1132,7 @@ namespace VRChatTools.Crossings
             int id=items[item].spots[index].site;
             variants=MatchingPoses(id);
             if(variants.Length>0) FocusSpotInPose(variants[0]);
+            if(highContrastPreview || xrayPreview) ApplyHighContrastToPreviews();
             SceneView.RepaintAll();
         }
 
@@ -1157,8 +1223,13 @@ namespace VRChatTools.Crossings
             }
             else
             {
-                var smr=avatar.GetComponentsInChildren<SkinnedMeshRenderer>(true)
-                    .FirstOrDefault(r=>AnimationUtility.CalculateTransformPath(r.transform,avatar)==entry.path);
+                var smrs=avatar.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+                var smr=smrs.FirstOrDefault(r=>AnimationUtility.CalculateTransformPath(r.transform,avatar)==entry.path);
+                if(!string.IsNullOrEmpty(entry.sourcePath))
+                {
+                    var inner=smrs.FirstOrDefault(r=>AnimationUtility.CalculateTransformPath(r.transform,avatar)==entry.sourcePath);
+                    if(smr && inner) { Selection.objects=new UnityEngine.Object[]{ smr.gameObject, inner.gameObject }; EditorGUIUtility.PingObject(smr.gameObject); return; }
+                }
                 if(smr) { Selection.activeGameObject=smr.gameObject; EditorGUIUtility.PingObject(smr.gameObject); }
                 else locationMessage=$"Could not find garment '{entry.path}' under {avatar.name}.";
             }
@@ -1305,14 +1376,14 @@ namespace VRChatTools.Crossings
                                 var pb=new Bounds(gp.avatar.TransformPoint(e.posedLines[0]),Vector3.zero);
                                 for(int k=1;k<e.posedLines.Length;k++) pb.Encapsulate(gp.avatar.TransformPoint(e.posedLines[k]));
                                 wc=pb.center;
-                                wr=Mathf.Clamp(pb.extents.magnitude*1.30f,.015f,.14f);
+                                wr=Mathf.Clamp(pb.extents.magnitude*1.30f,.015f,.065f);
                                 using(new Handles.DrawingScope(sevCol,gp.avatar.localToWorldMatrix))
                                     Handles.DrawLines(e.posedLines);
                             }
                             else
                             {
                                 wc=gp.avatar.TransformPoint(e.posedCenter);
-                                wr=Mathf.Clamp(e.posedRadius*1.30f,.015f,.14f);
+                                wr=Mathf.Clamp(e.posedRadius*1.30f,.015f,.065f);
                             }
                             Vector3 cd=view && view.camera ? (view.camera.transform.position-wc).normalized : Vector3.forward;
                             if(cd.sqrMagnitude<1e-4f) cd=Vector3.forward;
@@ -1379,14 +1450,14 @@ namespace VRChatTools.Crossings
                         var pb=new Bounds(posePreviewAvatar.TransformPoint(row.posedLines[0]),Vector3.zero);
                         for(int i=1;i<row.posedLines.Length;i++) pb.Encapsulate(posePreviewAvatar.TransformPoint(row.posedLines[i]));
                         pWorldCenter=pb.center;
-                        pWorldRadius=Mathf.Clamp(pb.extents.magnitude*1.35f,.018f,.18f);
+                        pWorldRadius=Mathf.Clamp(pb.extents.magnitude*1.35f,.018f,.065f);
                         using(new Handles.DrawingScope(new Color(1f,.86f,.18f,1f),posePreviewAvatar.localToWorldMatrix))
                             Handles.DrawLines(row.posedLines);
                     }
                     else
                     {
                         pWorldCenter=posePreviewAvatar.TransformPoint(row.posedCenter);
-                        pWorldRadius=Mathf.Clamp(row.posedRadius*1.35f,.018f,.18f);
+                        pWorldRadius=Mathf.Clamp(row.posedRadius*1.35f,.018f,.065f);
                     }
                     Vector3 pCamDir=view && view.camera ? (view.camera.transform.position-pWorldCenter).normalized : Vector3.forward;
                     if(pCamDir.sqrMagnitude<1e-4f) pCamDir=Vector3.forward;
@@ -1409,14 +1480,14 @@ namespace VRChatTools.Crossings
                         var b=new Bounds(avatar.TransformPoint(localLines[0]),Vector3.zero);
                         for(int i=1;i<localLines.Length;i++) b.Encapsulate(avatar.TransformPoint(localLines[i]));
                         worldCenter=b.center;
-                        worldRadius=Mathf.Clamp(b.extents.magnitude*1.35f,.018f,.18f);
+                        worldRadius=Mathf.Clamp(b.extents.magnitude*1.35f,.018f,.065f);
                         using(new Handles.DrawingScope(new Color(1f,.86f,.18f,1f),avatar.localToWorldMatrix))
                             Handles.DrawLines(localLines);
                     }
                     else
                     {
                         worldCenter=avatar.TransformPoint(row.center);
-                        worldRadius=Mathf.Clamp(row.radius*1.35f,.018f,.18f);
+                        worldRadius=Mathf.Clamp(row.radius*1.35f,.018f,.065f);
                     }
 
                     Vector3 camDir=view && view.camera ? (view.camera.transform.position-worldCenter).normalized : Vector3.forward;

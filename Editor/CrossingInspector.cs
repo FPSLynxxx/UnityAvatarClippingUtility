@@ -22,7 +22,9 @@ namespace VRChatTools.Crossings
         [SerializeField] float nearMissMm = 0.05f;
         [SerializeField] bool includeRigidProps = true;
         [SerializeField] bool physBoneGravity = false;
+        [SerializeField] bool checkClothingToClothing = false;
         [SerializeField] List<SkinnedMeshRenderer> excluded = new List<SkinnedMeshRenderer>();
+        [SerializeField] List<SkinnedMeshRenderer> excludedClothToCloth = new List<SkinnedMeshRenderer>();
         [SerializeField] List<SkinnedMeshRenderer> extraBodies = new List<SkinnedMeshRenderer>();
         [SerializeField] List<int> excludedRefSlots = new List<int>();
         [SerializeField] bool merged;
@@ -35,6 +37,7 @@ namespace VRChatTools.Crossings
         [SerializeField] bool editRefSlots = false;
         [SerializeField] bool editExtraBodies = false;
         [SerializeField] bool editLayers = false;
+        [SerializeField] bool editClothToCloth = false;
         [SerializeField] bool showTips = false;
         [SerializeField] bool showContacts = false;
         [SerializeField] bool sampleMenu = false;
@@ -133,6 +136,7 @@ namespace VRChatTools.Crossings
             nearMissMm = Mathf.Clamp(EditorPrefs.GetFloat(PrefPrefix + "NearMissMm", 0.05f), 0.02f, 0.25f);
             includeRigidProps = EditorPrefs.GetBool(PrefPrefix + "IncludeRigidProps", true);
             physBoneGravity = EditorPrefs.GetBool(PrefPrefix + "PhysBoneGravity", false);
+            checkClothingToClothing = EditorPrefs.GetBool(PrefPrefix + "ClothToCloth", false);
             extendedPlay = EditorPrefs.GetBool(PrefPrefix + "ExtendedPlay", true);
             sweepPlayStates = EditorPrefs.GetBool(PrefPrefix + "SweepPlayStates", true);
             options.ForceMenuTrials = EditorPrefs.GetBool(PrefPrefix + "ForceMenuTrials", false);
@@ -149,6 +153,7 @@ namespace VRChatTools.Crossings
             EditorPrefs.SetFloat(PrefPrefix + "NearMissMm", nearMissMm);
             EditorPrefs.SetBool(PrefPrefix + "IncludeRigidProps", includeRigidProps);
             EditorPrefs.SetBool(PrefPrefix + "PhysBoneGravity", physBoneGravity);
+            EditorPrefs.SetBool(PrefPrefix + "ClothToCloth", checkClothingToClothing);
             EditorPrefs.SetBool(PrefPrefix + "ExtendedPlay", extendedPlay);
             EditorPrefs.SetBool(PrefPrefix + "SweepPlayStates", sweepPlayStates);
             EditorPrefs.SetBool(PrefPrefix + "ForceMenuTrials", options.ForceMenuTrials);
@@ -202,6 +207,16 @@ namespace VRChatTools.Crossings
                     if (smr && !excluded.Contains(smr)) excluded.Add(smr);
                 }
 
+            excludedClothToCloth.Clear();
+            string excC2CRaw = GetAvatarPrefString(root.name, "ExcludedC2C");
+            if (!string.IsNullOrEmpty(excC2CRaw))
+                foreach (var p in excC2CRaw.Split('\n'))
+                {
+                    var tr = string.IsNullOrEmpty(p) ? null : root.transform.Find(p.Trim());
+                    var smr = tr ? tr.GetComponent<SkinnedMeshRenderer>() : null;
+                    if (smr && !excludedClothToCloth.Contains(smr)) excludedClothToCloth.Add(smr);
+                }
+
             extraBodies.Clear();
             string ebRaw = GetAvatarPrefString(root.name, "ExtraBodies");
             if (!string.IsNullOrEmpty(ebRaw))
@@ -220,6 +235,9 @@ namespace VRChatTools.Crossings
             var excPaths = excluded.Where(x => x && x.transform.IsChildOf(root.transform))
                 .Select(x => AnimationUtility.CalculateTransformPath(x.transform, root.transform)).Distinct();
             EditorPrefs.SetString(AvatarPrefKey("Excluded"), string.Join("\n", excPaths));
+            var excC2CPaths = excludedClothToCloth.Where(x => x && x.transform.IsChildOf(root.transform))
+                .Select(x => AnimationUtility.CalculateTransformPath(x.transform, root.transform)).Distinct();
+            EditorPrefs.SetString(AvatarPrefKey("ExcludedC2C"), string.Join("\n", excC2CPaths));
             var ebPaths = extraBodies.Where(x => x && x != body && x.transform.IsChildOf(root.transform))
                 .Select(x => AnimationUtility.CalculateTransformPath(x.transform, root.transform)).Distinct();
             EditorPrefs.SetString(AvatarPrefKey("ExtraBodies"), string.Join("\n", ebPaths));
@@ -333,6 +351,8 @@ namespace VRChatTools.Crossings
                 options.NearMissMm = nearMissMm;
                 options.IncludeRigidProps = includeRigidProps;
                 options.PhysBoneGravity = physBoneGravity;
+                options.CheckClothingToClothing = checkClothingToClothing;
+                options.ExcludedClothToCloth = excludedClothToCloth.Where(x => x && root && x.transform.IsChildOf(root.transform)).Distinct().ToList();
                 options.ExtraBodies = extraBodies.Where(x => x && x != body && root && x.transform.IsChildOf(root.transform)).Distinct().ToList();
                 options.ExcludedRefSlots = new HashSet<int>(excludedRefSlots);
                 options.ReferenceSlot = merged ? referenceSlot : -1;
@@ -511,7 +531,12 @@ namespace VRChatTools.Crossings
                     "Technical breakdown: Overview, Sites, Poses, Layers, Coverage, and Menu Controls."
                 },
                 activeWorkbenchTab,
-                idx => { activeWorkbenchTab = idx; RebuildUi(); },
+                idx =>
+                {
+                    if (activeWorkbenchTab == 1 && idx != 1) reviewHost?.UiLeaveReviewMode();
+                    activeWorkbenchTab = idx;
+                    RebuildUi();
+                },
                 30f);
             navSlot.Add(seg);
         }
@@ -543,7 +568,7 @@ namespace VRChatTools.Crossings
                 if (next == root) return;
                 root = next;
                 body = root ? CrossingRigSupport.FindBaseBodyRenderer(root) : null;
-                layer = null; excluded.Clear(); extraBodies.Clear(); excludedRefSlots.Clear();
+                layer = null; excluded.Clear(); excludedClothToCloth.Clear(); extraBodies.Clear(); excludedRefSlots.Clear();
                 options.Cache.Clear(); options.LastPairs.Clear(); merged = false; shape = -1;
                 LoadAvatarPrefs(); ResetScan(); RebuildUi();
             }, "Root GameObject of your VRChat avatar in the active scene.");
@@ -682,7 +707,7 @@ namespace VRChatTools.Crossings
                 new[] {
                     "Play Mode extended poses (up to 20) + auto-sweep all non-cosmetic FX outfits & sliders.",
                     "Fast Edit Mode check on 8 core poses (no Play Mode build or menu sweep).",
-                    "Extended poses + menu sweep + Z-fighting near-miss check + PhysBone gravity droop."
+                    "Extended poses + sweep all allowable menu toggles & radials + clothing-to-clothing + Z-fighting near-miss check + PhysBone gravity droop."
                 },
                 activePreset,
                 idx =>
@@ -700,7 +725,7 @@ namespace VRChatTools.Crossings
                 ? "Tests up to 20 VRChat poses + sweeps FX outfit toggles & radial sliders (skips colors & locomotion)."
                 : activePreset == 1
                     ? "Fast Edit Mode check on 8 core poses. Great for quick weight-paint checks without entering Play Mode."
-                    : "Thorough pre-upload check: 20 poses, menu sweep, Z-fighting clearance warnings, and PhysBone droop.";
+                    : "Thorough pre-upload check: 20 poses, sweep all allowable menu toggles & radials, clothing-to-clothing clipping, Z-fighting warnings, and PhysBone droop.";
             var descLbl = UI.Subtle(presetDesc, 11f);
             descLbl.style.marginTop = 6f;
             descLbl.style.marginBottom = 8f;
@@ -734,6 +759,40 @@ namespace VRChatTools.Crossings
                 var tSweep = UI.Check("Auto-sweep menu outfits & sliders (nondestructive)", sweepPlayStates, v => { sweepPlayStates = v; SaveInspectorPrefs(); RebuildUi(); },
                     "Toggles Expression Menu outfits & radial sliders in Play Mode, respects mutual exclusions, and restores every parameter.");
                 step2.Add(tSweep);
+                var tC2C = UI.Check("Check clothing-to-clothing clipping", checkClothingToClothing, v => { checkClothingToClothing = v; SaveInspectorPrefs(); RebuildUi(); },
+                    "Also tests overlapping garments against each other (e.g. skirt vs. jacket, bodysuit vs. top). Best in Play Mode; adds ~30% scan time.");
+                step2.Add(tC2C);
+                if (checkClothingToClothing && root && !layer && !merged)
+                {
+                    var c2cBox = UI.Disclosure("Clothing-to-clothing filter (exclude garments from cloth↔cloth only)", editClothToCloth, v => { editClothToCloth = v; RebuildUi(); }, out var c2cBody,
+                        excludedClothToCloth.Count > 0 ? $"{excludedClothToCloth.Count} excluded" : "All included", inline: true);
+                    if (editClothToCloth)
+                    {
+                        c2cBody.Add(UI.Subtle("Uncheck garments to skip them from clothing-to-clothing checks while still testing them against Body.", 10.5f));
+                        foreach (var r in root.GetComponentsInChildren<SkinnedMeshRenderer>(true).Where(x => x && x != body && x.sharedMesh))
+                        {
+                            var smr = r;
+                            if (skipAnatomy && LayerFilter.AutoSkip(smr.name)) continue;
+                            if (excluded.Contains(smr) || extraBodies.Contains(smr)) continue;
+                            bool inc = !excludedClothToCloth.Contains(smr);
+                            var tg = UI.Check(smr.name, inc, nextInc =>
+                            {
+                                if (nextInc) excludedClothToCloth.Remove(smr);
+                                else if (!excludedClothToCloth.Contains(smr)) excludedClothToCloth.Add(smr);
+                                SaveAvatarPrefs(); ResetScan(); RebuildUi();
+                            }, $"Include '{smr.name}' in clothing-to-clothing pair checks.");
+                            tg.SetEnabled(!queued);
+                            c2cBody.Add(tg);
+                        }
+                        if (excludedClothToCloth.Count > 0)
+                        {
+                            var clrC2C = UI.Btn("Include all in cloth-to-cloth", () => { excludedClothToCloth.Clear(); SaveAvatarPrefs(); ResetScan(); RebuildUi(); }, UI.BtnVariant.Secondary, "Re-include every garment in clothing-to-clothing checks.", 22f, 11f);
+                            clrC2C.style.marginTop = 4f;
+                            c2cBody.Add(clrC2C);
+                        }
+                    }
+                    step2.Add(c2cBox);
+                }
 
                 // Primary CTA
                 bool canRunPlay = avatarReady && !EditorApplication.isCompiling &&
@@ -982,7 +1041,7 @@ namespace VRChatTools.Crossings
         {
             ResetScan();
             filtered = true; skipAnatomy = true; includeRigidProps = true;
-            physBoneGravity = false; checkNearMiss = false; nearMissMm = 0.05f;
+            physBoneGravity = false; checkNearMiss = false; nearMissMm = 0.05f; checkClothingToClothing = false;
             extendedPlay = true; sweepPlayStates = true; sweepAllMenuStates = true;
             settleFrames = 60; suite = CrossingScan.Suite.Core; budget = 24;
             SaveInspectorPrefs();
@@ -993,7 +1052,7 @@ namespace VRChatTools.Crossings
         {
             ResetScan();
             filtered = true; skipAnatomy = true; includeRigidProps = true;
-            physBoneGravity = false; checkNearMiss = false; sampleMenu = false;
+            physBoneGravity = false; checkNearMiss = false; checkClothingToClothing = false; sampleMenu = false;
             suite = CrossingScan.Suite.Core;
             SaveInspectorPrefs();
             ShowNotification(new GUIContent("Applied Quick Edit preset"));
@@ -1003,9 +1062,9 @@ namespace VRChatTools.Crossings
         {
             ResetScan();
             filtered = true; skipAnatomy = true; checkNearMiss = true; nearMissMm = 0.05f;
-            includeRigidProps = true; physBoneGravity = true;
-            extendedPlay = true; sweepPlayStates = true; sweepAllMenuStates = false;
-            settleFrames = 60; suite = CrossingScan.Suite.Extended; sampleMenu = true; budget = 16;
+            includeRigidProps = true; physBoneGravity = true; checkClothingToClothing = true;
+            extendedPlay = true; sweepPlayStates = true; sweepAllMenuStates = true;
+            settleFrames = 60; suite = CrossingScan.Suite.Extended; sampleMenu = true; budget = 24;
             SaveInspectorPrefs();
             ShowNotification(new GUIContent("Applied Strict Pre-Upload preset"));
         }

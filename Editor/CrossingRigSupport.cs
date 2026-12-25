@@ -20,8 +20,8 @@ namespace VRChatTools.Crossings
     /// </summary>
     internal static class CrossingRigSupport
     {
-        internal const string ToolVersion = "1.1.0";
-        internal const string ToolCommit = "80358ad";
+        internal const string ToolVersion = "1.2.0";
+        internal const string ToolCommit = "998eeef";
         internal static string VersionTag => $"v{ToolVersion} ({ToolCommit})";
 
         internal static class Log

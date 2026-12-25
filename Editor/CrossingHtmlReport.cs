@@ -324,6 +324,8 @@ namespace VRChatTools.Crossings
                     int likelyOnlyCount = showRows.Count(x => x.Best.visibility == (int)CrossingIndex.Exposure.Open);
                     int openCount = confirmedCount + likelyOnlyCount;
                     int uncCount = showRows.Count(x => x.Best.visibility == (int)CrossingIndex.Exposure.Uncertain);
+                    int bodyPairCount = showRows.Count(x => string.IsNullOrEmpty(x.Best.sourcePath));
+                    int c2cPairCount = showRows.Length - bodyPairCount;
 
                     // Prominent Visibility Switcher bar
                     sb.AppendLine("  <div class=\"seg seg-accent vis-tabs\" role=\"group\" aria-label=\"Filter by exposure\">");
@@ -332,6 +334,13 @@ namespace VRChatTools.Crossings
                         sb.AppendLine($"    <button type=\"button\" class=\"seg-btn\" id=\"sf-conf\" onclick=\"setStatusFilter('conf')\">Confirmed External ({confirmedCount})</button>");
                     sb.AppendLine($"    <button type=\"button\" class=\"seg-btn\" id=\"sf-open\" onclick=\"setStatusFilter('open')\">Likely External ({openCount})</button>");
                     sb.AppendLine($"    <button type=\"button\" class=\"seg-btn\" id=\"sf-unc\" onclick=\"setStatusFilter('unc')\">Unsure ({uncCount})</button>");
+                    sb.AppendLine("  </div>");
+
+                    // Pair-type switcher (All | Body to Clothes | Clothes to Clothes)
+                    sb.AppendLine("  <div class=\"seg pair-tabs\" role=\"group\" aria-label=\"Filter by pair type\">");
+                    sb.AppendLine($"    <button type=\"button\" class=\"seg-btn active\" id=\"pf-all\" onclick=\"setPairFilter('all')\">All ({showRows.Length})</button>");
+                    sb.AppendLine($"    <button type=\"button\" class=\"seg-btn\" id=\"pf-body\" onclick=\"setPairFilter('body')\">Body to Clothes ({bodyPairCount})</button>");
+                    sb.AppendLine($"    <button type=\"button\" class=\"seg-btn\" id=\"pf-c2c\" onclick=\"setPairFilter('c2c')\">Clothes to Clothes ({c2cPairCount})</button>");
                     sb.AppendLine("  </div>");
 
                     sb.AppendLine("  <div class=\"toolbar\">");
@@ -372,22 +381,25 @@ namespace VRChatTools.Crossings
                         string sevTone = HtmlSevClass(r.depth);
                         string sevLbl = HtmlSevLabel(r.depth);
                         string gName = Friendly((r.path ?? "").Split('/').Last());
+                        bool isC2C = !string.IsNullOrEmpty(r.sourcePath);
+                        string innerGName = isC2C ? Friendly(r.sourcePath.Split('/').Last()) : "";
+                        string pairTitle = isC2C ? $"{gName} ↔ {innerGName}" : gName;
                         string bName = Friendly(r.bone, true);
                         string pName = PoseName(r.pose);
                         var toggleAttr = AttributeToggleCause(d, r);
                         bool hasBlender = !string.IsNullOrEmpty(r.layerUv) || !string.IsNullOrEmpty(r.layerRestPos);
                         if (hasBlender) blenderScripts[r.site] = BuildBlenderSelectScript(r);
-                        summaryTexts[r.site] = FormattableString.Invariant($"Site #{r.site} | {gName} @ {bName} | {pName} | {statusLabel} | {Depth(r.depth)} depth | {r.seam:F2} mm seam");
+                        summaryTexts[r.site] = FormattableString.Invariant($"Site #{r.site} | {pairTitle} @ {bName} | {pName} | {statusLabel} | {Depth(r.depth)} depth | {r.seam:F2} mm seam");
 
                         string thumbB64 = null;
                         bool hasThisThumb = hasThumbs && spotJpgBase64.TryGetValue(r.site, out thumbB64) && !string.IsNullOrEmpty(thumbB64);
                         int thisLbIdx = hasThisThumb ? lbIdx++ : -1;
-                        string lbCap = $"Site #{r.site} · {gName} @ {bName} ({pName}) — {sevLbl}  [Left: Normal | Right: High-Contrast]";
+                        string lbCap = $"Site #{r.site} · {pairTitle} @ {bName} ({pName}) — {sevLbl}  [Left: Normal | Right: High-Contrast]";
 
                         int pgIdx = (int)ClassifyPoseGroup(r.pose);
-                        string searchBlob = $"{r.site} {gName} {r.path} {bName} {r.bone} {pName} {r.pose} {(toggleAttr.HasToggle ? toggleAttr.Headline : "")} {r.rootCauseHint}".ToLowerInvariant();
+                        string searchBlob = $"{r.site} {gName} {innerGName} {(isC2C ? "cloth clothing" : "")} {r.path} {r.sourcePath} {bName} {r.bone} {pName} {r.pose} {(toggleAttr.HasToggle ? toggleAttr.Headline : "")} {r.rootCauseHint}".ToLowerInvariant();
                         string dataAttrs = FormattableString.Invariant(
-                            $"data-site=\"{r.site}\" data-prio=\"{idx}\" data-depth=\"{r.depth:F4}\" data-seam=\"{r.seam:F4}\" data-g=\"{HtmlEsc(gName)}\" data-t=\"{(toggleAttr.HasToggle ? "toggle" : "base")}\" data-pg=\"pg:{pgIdx}\" data-s=\"{(isOpen ? "open" : "unc")}\" data-conf=\"{(isConfirmed ? "1" : "0")}\" data-q=\"{HtmlEsc(searchBlob)}\"");
+                            $"data-site=\"{r.site}\" data-prio=\"{idx}\" data-depth=\"{r.depth:F4}\" data-seam=\"{r.seam:F4}\" data-g=\"{HtmlEsc(gName)}\" data-pair=\"{(isC2C ? "c2c" : "body")}\" data-t=\"{(toggleAttr.HasToggle ? "toggle" : "base")}\" data-pg=\"pg:{pgIdx}\" data-s=\"{(isOpen ? "open" : "unc")}\" data-conf=\"{(isConfirmed ? "1" : "0")}\" data-q=\"{HtmlEsc(searchBlob)}\"");
 
                         // Card markup
                         sb.AppendLine($"    <article class=\"spot-card\" {dataAttrs}>");
@@ -402,8 +414,9 @@ namespace VRChatTools.Crossings
                         sb.AppendLine("      <div class=\"spot-body\">");
                         sb.AppendLine("        <div class=\"spot-top\">");
                         sb.AppendLine($"          <label class=\"fix-chk\" title=\"Mark Site #{r.site} as fixed (saved in this browser)\"><input type=\"checkbox\" class=\"site-chk\" data-site=\"{r.site}\" onchange=\"toggleFixed({r.site},this.checked)\"></label>");
-                        sb.AppendLine($"          <div class=\"spot-title\"><strong>{HtmlEsc(gName)}</strong> <span class=\"sep\">·</span> <span>{HtmlEsc(bName)}</span> <span class=\"site-id\">#{r.site}</span></div>");
+                        sb.AppendLine($"          <div class=\"spot-title\"><strong>{HtmlEsc(pairTitle)}</strong> <span class=\"sep\">·</span> <span>{HtmlEsc(bName)}</span> <span class=\"site-id\">#{r.site}</span></div>");
                         sb.AppendLine("          <div class=\"spot-pills\">");
+                        if (isC2C) sb.AppendLine("            <span class=\"pill t-acc\" title=\"Clothing-to-clothing clip\">Cloth ↔ Cloth</span>");
                         sb.AppendLine($"            <span class=\"pill {sevTone} num\">{HtmlEsc(sevLbl)}</span>");
                         sb.AppendLine($"            <span class=\"pill {statusTone}\">{HtmlEsc(statusLabel)}</span>");
                         sb.AppendLine("          </div>");
@@ -467,7 +480,7 @@ namespace VRChatTools.Crossings
                         string tAction = hasBlender
                             ? $"<button type=\"button\" class=\"btn btn-sec btn-xs\" onclick=\"copyBlender({r.site},this)\" title=\"Copy Blender selection script\">Blender</button>"
                             : $"<button type=\"button\" class=\"btn btn-sec btn-xs\" onclick=\"copySummary({r.site},this)\" title=\"Copy spot summary\">Copy</button>";
-                        tableRowsSb.AppendLine($"      <tr {dataAttrs}><td><input type=\"checkbox\" class=\"site-chk\" data-site=\"{r.site}\" onchange=\"toggleFixed({r.site},this.checked)\"></td>{tThumb}<td class=\"num\">#{r.site}</td><td><strong>{HtmlEsc(gName)}</strong></td><td>{HtmlEsc(bName)}</td><td>{HtmlEsc(pName)}{tToggleHtml}</td><td><span class=\"pill {statusTone}\">{HtmlEsc(statusLabel)}</span></td><td><span class=\"pill {sevTone} num\">{HtmlEsc(Depth(r.depth))}</span></td><td class=\"num\">{r.seam.ToString("F1", ic)} mm</td><td class=\"num\">{item.PoseCount}</td><td>{tAction}</td></tr>");
+                        tableRowsSb.AppendLine($"      <tr {dataAttrs}><td><input type=\"checkbox\" class=\"site-chk\" data-site=\"{r.site}\" onchange=\"toggleFixed({r.site},this.checked)\"></td>{tThumb}<td class=\"num\">#{r.site}</td><td><strong>{HtmlEsc(pairTitle)}</strong>{(isC2C ? " <span class=\"pill t-acc\">Cloth</span>" : "")}</td><td>{HtmlEsc(bName)}</td><td>{HtmlEsc(pName)}{tToggleHtml}</td><td><span class=\"pill {statusTone}\">{HtmlEsc(statusLabel)}</span></td><td><span class=\"pill {sevTone} num\">{HtmlEsc(Depth(r.depth))}</span></td><td class=\"num\">{r.seam.ToString("F1", ic)} mm</td><td class=\"num\">{item.PoseCount}</td><td>{tAction}</td></tr>");
                     }
                     sb.AppendLine("  </div>");
 
@@ -795,7 +808,8 @@ body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-appl
 .seg-btn.active{background:var(--seg-act);border-color:var(--seg-act-bd);color:var(--text);font-weight:600}
 .seg-accent .seg-btn{height:32px;font-size:12.5px}
 .seg-accent .seg-btn.active{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:700}
-.vis-tabs{margin-bottom:10px}
+.vis-tabs{margin-bottom:8px}
+.pair-tabs{margin-bottom:10px}
 .main-tabs{margin-bottom:14px}
 .pane{display:none}.pane.active{display:block}
 .pill,.pill-btn{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;border:1px solid transparent;white-space:nowrap;line-height:1.4}
@@ -893,7 +907,7 @@ select.flt{cursor:pointer}
   try{payload=JSON.parse(document.getElementById('report-payload').textContent);}catch(e){}
   var fixedMap={};
   try{fixedMap=JSON.parse(localStorage.getItem(payload.key)||'{}')||{};}catch(e){}
-  var viewMode='cards',statusFilter='all',lbItems=[],lbCur=0,toastTimer=null;
+  var viewMode='cards',statusFilter='all',pairFilter='all',lbItems=[],lbCur=0,toastTimer=null;
   var sunSvg='<svg viewBox=""0 0 16 16"" fill=""none"" stroke=""currentColor"" stroke-width=""1.5""><circle cx=""8"" cy=""8"" r=""3""/><path d=""M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1""/></svg>';
   var moonSvg='<svg viewBox=""0 0 16 16"" fill=""none"" stroke=""currentColor"" stroke-width=""1.5""><path d=""M13 9.8A5.5 5.5 0 0 1 6.2 3a5.5 5.5 0 1 0 6.8 6.8z""/></svg>';
 
@@ -984,17 +998,27 @@ select.flt{cursor:pointer}
     });
     applySpotFilter();
   };
+  window.setPairFilter=function(p){
+    pairFilter=p||'all';
+    ['all','body','c2c'].forEach(function(k){
+      var b=document.getElementById('pf-'+k);
+      if(b)b.classList.toggle('active',k===pairFilter);
+    });
+    applySpotFilter();
+  };
 
   window.applySpotFilter=function(){
     var q=((document.getElementById('q')||{}).value||'').toLowerCase().trim(),
         g=(document.getElementById('gf')||{}).value||'',
         t=(document.getElementById('tf')||{}).value||'all',
         s=statusFilter||'all',
+        pf=pairFilter||'all',
         hf=!!(document.getElementById('hideFixed')&&document.getElementById('hideFixed').checked);
     function match(el){
       var tok=(t==='all'||(t==='base'&&el.getAttribute('data-t')==='base')||el.getAttribute('data-pg')===t);
       var sok=(s==='all'||(s==='conf'&&el.getAttribute('data-conf')==='1')||el.getAttribute('data-s')===s);
-      var ok=(!q||(el.getAttribute('data-q')||'').indexOf(q)>=0)&&(!g||el.getAttribute('data-g')===g)&&tok&&sok&&(!hf||!fixedMap[el.getAttribute('data-site')]);
+      var pok=(pf==='all'||el.getAttribute('data-pair')===pf);
+      var ok=(!q||(el.getAttribute('data-q')||'').indexOf(q)>=0)&&(!g||el.getAttribute('data-g')===g)&&tok&&sok&&pok&&(!hf||!fixedMap[el.getAttribute('data-site')]);
       return ok;
     }
     var cards=document.querySelectorAll('#spot-cards .spot-card'),shown=0;
