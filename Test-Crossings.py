@@ -385,6 +385,65 @@ class Tests {
         Check(!LayerFilter.IsCosmeticShaderProperty("material._IsActiveMesh1"),"d4rk _IsActiveMesh is NOT cosmetic");
         Check(!LayerFilter.IsCosmeticShaderProperty("material._PantsLength"),"Unknown _PantsLength is NOT cosmetic");
         Check(!LayerFilter.IsCosmeticShaderProperty("material._OutlineWidth_Body"),"_OutlineWidth is NOT cosmetic");
+
+        // Canonical 19-joint Humanoid hop-distance cross-limb incidental filter (preserves strict 3/3 Anchor invariant)
+        Check(CrossingIndex.JointHopDistance(CrossingIndex.Joint.Chest, CrossingIndex.Joint.LeftUpperArm) == 2, "Chest<->LeftUpperArm = 2 hops");
+        Check(CrossingIndex.JointHopDistance(CrossingIndex.Joint.Spine, CrossingIndex.Joint.LeftUpperArm) == 3, "Spine<->LeftUpperArm = 3 hops");
+        Check(CrossingIndex.JointHopDistance(CrossingIndex.Joint.Hips, CrossingIndex.Joint.LeftFoot) == 3, "Hips<->LeftFoot = 3 hops");
+        Check(CrossingIndex.JointHopDistance(CrossingIndex.Joint.LeftLowerArm, CrossingIndex.Joint.Hips) == 5, "LeftLowerArm<->Hips = 5 hops");
+        Check(CrossingIndex.JointHopDistance(CrossingIndex.Joint.LeftLowerArm, CrossingIndex.Joint.LeftUpperLeg) == 6, "LeftLowerArm<->LeftUpperLeg = 6 hops");
+        Check(CrossingIndex.JointHopDistance(CrossingIndex.Joint.LeftHand, CrossingIndex.Joint.Hips) == 6, "LeftHand<->Hips = 6 hops");
+        Check(CrossingIndex.JointHopDistance(CrossingIndex.Joint.Unknown, CrossingIndex.Joint.Hips) == -1, "Unknown joint returns -1");
+        {
+            var triIds = new[]{0,1,2};
+            var forearm = new[]{
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.LeftLowerArm, 0.96f, CrossingIndex.Joint.LeftUpperArm, 0.04f),
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.LeftLowerArm, 0.96f, CrossingIndex.Joint.LeftUpperArm, 0.04f),
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.LeftLowerArm, 0.96f, CrossingIndex.Joint.LeftUpperArm, 0.04f)
+            };
+            var hipLegStraddle = new[]{
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.Hips, 0.51f, CrossingIndex.Joint.LeftUpperLeg, 0.49f),
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.Hips, 0.50f, CrossingIndex.Joint.LeftUpperLeg, 0.50f),
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.Hips, 0.49f, CrossingIndex.Joint.LeftUpperLeg, 0.51f)
+            };
+            var chest = new[]{
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.Chest, 1f),
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.Chest, 1f),
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.Chest, 1f)
+            };
+            var upperArm = new[]{
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.LeftUpperArm, 1f),
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.LeftUpperArm, 1f),
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.LeftUpperArm, 1f)
+            };
+            var hips = new[]{
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.Hips, 1f),
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.Hips, 1f),
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.Hips, 1f)
+            };
+            var foot = new[]{
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.LeftFoot, 1f),
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.LeftFoot, 1f),
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.LeftFoot, 1f)
+            };
+            var sharedOverlap = new[]{
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.LeftLowerArm, 0.90f, CrossingIndex.Joint.Hips, 0.10f),
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.LeftLowerArm, 0.90f, CrossingIndex.Joint.Hips, 0.10f),
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.LeftLowerArm, 0.90f, CrossingIndex.Joint.Hips, 0.10f)
+            };
+            var unmapped = new[]{
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.Unknown, 0f),
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.Unknown, 0f),
+                new CrossingIndex.VertexJoints(CrossingIndex.Joint.Unknown, 0f)
+            };
+            Check(CrossingIndex.Anchor(new[]{Part.Trunk, Part.LeftLeg, Part.LeftLeg}, triIds, 0) == Part.Unknown, "Strict 3/3 Anchor still returns Unknown on Hips+Leg straddle");
+            Check(CrossingIndex.IncidentalByJointHops(hipLegStraddle, triIds, 0, forearm, triIds, 0), "Straddling Hips+UpperLeg vs LowerArm is incidental");
+            Check(CrossingIndex.IncidentalByJointHops(forearm, triIds, 0, hips, triIds, 0), "LowerArm vs Hips is incidental");
+            Check(!CrossingIndex.IncidentalByJointHops(chest, triIds, 0, upperArm, triIds, 0), "Chest vs UpperArm is NOT incidental (armpit/sleeve preserved)");
+            Check(!CrossingIndex.IncidentalByJointHops(hips, triIds, 0, foot, triIds, 0), "Hips vs Foot is NOT incidental (long hem-to-foot preserved)");
+            Check(!CrossingIndex.IncidentalByJointHops(sharedOverlap, triIds, 0, hips, triIds, 0), "Shared joint weight >= 5% prevents incidental classification");
+            Check(!CrossingIndex.IncidentalByJointHops(unmapped, triIds, 0, forearm, triIds, 0), "Unmapped rig fails open (not incidental)");
+        }
         Console.WriteLine(checks+" checks passed");
     }
 }
@@ -397,4 +456,11 @@ with tempfile.TemporaryDirectory() as temp:
                     "Tests.cs", source, source.parent / "CrossingEvidence.cs"], cwd=temp, check=True)
     subprocess.run([mono / f"bin/mono{exe_ext}", "Tests.exe"], cwd=temp,
                    env=dict(os.environ, MONO_PATH=str(core)), check=True)
+
+# Static source check: all Editor JSON/HTML File.WriteAllText writers must be BOM-free UTF-8 (new UTF8Encoding(false))
+for cs in sorted((Path(__file__).parent / "Editor").glob("*.cs")):
+    txt = cs.read_text(encoding="utf-8")
+    if "File.WriteAllText" in txt and ("Encoding.UTF8)" in txt or "System.Text.Encoding.UTF8)" in txt):
+        raise AssertionError(f"BOM-emitting Encoding.UTF8 found in {cs.name}; use new UTF8Encoding(false)")
+print("Static UTF-8 BOM-free check passed")
 

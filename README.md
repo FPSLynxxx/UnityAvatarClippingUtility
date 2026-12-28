@@ -20,7 +20,7 @@ Stop uploading to VRChat only to discover your leg pokes through your skirt when
 2. Add **Unity Avatar Clipping Utility (VRChat SDK3)** to your avatar project for automatic future updates.
 
 ### Option 2 — `.unitypackage` (Manual Install)
-1. Download **`UnityAvatarClippingUtility-v1.2.0.unitypackage`** from the [Releases](https://github.com/FPSLynxxx/UnityAvatarClippingUtility/releases) page.
+1. Download **`UnityAvatarClippingUtility-v1.2.1.unitypackage`** from the [Releases](https://github.com/FPSLynxxx/UnityAvatarClippingUtility/releases) page.
 2. Drag and drop it into your Unity Project window (or use `Assets -> Import Package -> Custom Package...`) and click **Import**.
 3. Everything installs cleanly into `Assets/UnityAvatarClippingUtility/Editor/`.
 

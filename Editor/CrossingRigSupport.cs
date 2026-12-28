@@ -20,8 +20,8 @@ namespace VRChatTools.Crossings
     /// </summary>
     internal static class CrossingRigSupport
     {
-        internal const string ToolVersion = "1.2.0";
-        internal const string ToolCommit = "998eeef";
+        internal const string ToolVersion = "1.2.1";
+        internal const string ToolCommit = "2b5d3ba";
         internal static string VersionTag => $"v{ToolVersion} ({ToolCommit})";
 
         internal static class Log
@@ -247,7 +247,7 @@ namespace VRChatTools.Crossings
             public bool IsProvenCosmeticParam(string name) => LayerFilter.SkipMenuControl(name,ProvenCosmeticParams,RelevantMenuParams);
             public bool IsLocomotionOnlyParam(string name) => !string.IsNullOrWhiteSpace(name) && LocomotionOnlyParams.Contains(name) && !FxGeometryParams.Contains(name);
 
-            public static AnimatorKnowledge Analyze(GameObject avatarRoot)
+            public static AnimatorKnowledge Analyze(GameObject avatarRoot, VRCExpressionsMenu extraMenu = null)
             {
                 var k = new AnimatorKnowledge();
                 if (avatarRoot == null) return k;
@@ -278,12 +278,13 @@ namespace VRChatTools.Crossings
                 }
 
                 // 2) Walk VRCExpressionsMenu (BFS with cycle guard) to discover real user-reachable controls & legal values
-                if (desc != null && desc.expressionsMenu != null)
+                if ((desc != null && desc.expressionsMenu != null) || extraMenu != null)
                 {
                     k.HasExpressionsMenu = true;
                     var visited = new HashSet<VRCExpressionsMenu>();
                     var queue = new Queue<VRCExpressionsMenu>();
-                    queue.Enqueue(desc.expressionsMenu);
+                    if (desc != null && desc.expressionsMenu != null) queue.Enqueue(desc.expressionsMenu);
+                    if (extraMenu != null) queue.Enqueue(extraMenu);
 
                     while (queue.Count > 0)
                     {
@@ -292,11 +293,8 @@ namespace VRChatTools.Crossings
                         foreach (var ctrl in menu.controls)
                         {
                             if (ctrl == null) continue;
-                            if (ctrl.type == VRCExpressionsMenu.Control.ControlType.SubMenu)
-                            {
-                                if (ctrl.subMenu != null) queue.Enqueue(ctrl.subMenu);
-                                continue;
-                            }
+                            if (ctrl.type == VRCExpressionsMenu.Control.ControlType.SubMenu && ctrl.subMenu != null)
+                                queue.Enqueue(ctrl.subMenu);
 
                             if (ctrl.parameter != null && !string.IsNullOrEmpty(ctrl.parameter.name))
                             {

@@ -231,5 +231,98 @@ namespace VRChatTools.Crossings
             }
             return result;
         }
+
+        static Dictionary<Transform, CrossingIndex.Joint> JointSkeleton(Animator animator)
+        {
+            var map = new Dictionary<Transform, CrossingIndex.Joint>();
+            if (!animator || !animator.isHuman) return map;
+            void Add(HumanBodyBones bone, CrossingIndex.Joint joint)
+            {
+                var t = animator.GetBoneTransform(bone);
+                if (t) map[t] = joint;
+            }
+            Add(HumanBodyBones.Hips, CrossingIndex.Joint.Hips);
+            Add(HumanBodyBones.Spine, CrossingIndex.Joint.Spine);
+            Add(HumanBodyBones.Chest, CrossingIndex.Joint.Chest);
+            Add(HumanBodyBones.UpperChest, CrossingIndex.Joint.Chest);
+            Add(HumanBodyBones.Neck, CrossingIndex.Joint.Neck);
+            Add(HumanBodyBones.Head, CrossingIndex.Joint.Head);
+            Add(HumanBodyBones.LeftEye, CrossingIndex.Joint.Head);
+            Add(HumanBodyBones.RightEye, CrossingIndex.Joint.Head);
+            Add(HumanBodyBones.Jaw, CrossingIndex.Joint.Head);
+            Add(HumanBodyBones.LeftShoulder, CrossingIndex.Joint.LeftShoulder);
+            Add(HumanBodyBones.RightShoulder, CrossingIndex.Joint.RightShoulder);
+            Add(HumanBodyBones.LeftUpperArm, CrossingIndex.Joint.LeftUpperArm);
+            Add(HumanBodyBones.RightUpperArm, CrossingIndex.Joint.RightUpperArm);
+            Add(HumanBodyBones.LeftLowerArm, CrossingIndex.Joint.LeftLowerArm);
+            Add(HumanBodyBones.RightLowerArm, CrossingIndex.Joint.RightLowerArm);
+            Add(HumanBodyBones.LeftHand, CrossingIndex.Joint.LeftHand);
+            Add(HumanBodyBones.RightHand, CrossingIndex.Joint.RightHand);
+            for (var b = HumanBodyBones.LeftThumbProximal; b <= HumanBodyBones.LeftLittleDistal; b++)
+                Add(b, CrossingIndex.Joint.LeftHand);
+            for (var b = HumanBodyBones.RightThumbProximal; b <= HumanBodyBones.RightLittleDistal; b++)
+                Add(b, CrossingIndex.Joint.RightHand);
+            Add(HumanBodyBones.LeftUpperLeg, CrossingIndex.Joint.LeftUpperLeg);
+            Add(HumanBodyBones.RightUpperLeg, CrossingIndex.Joint.RightUpperLeg);
+            Add(HumanBodyBones.LeftLowerLeg, CrossingIndex.Joint.LeftLowerLeg);
+            Add(HumanBodyBones.RightLowerLeg, CrossingIndex.Joint.RightLowerLeg);
+            Add(HumanBodyBones.LeftFoot, CrossingIndex.Joint.LeftFoot);
+            Add(HumanBodyBones.RightFoot, CrossingIndex.Joint.RightFoot);
+            Add(HumanBodyBones.LeftToes, CrossingIndex.Joint.LeftFoot);
+            Add(HumanBodyBones.RightToes, CrossingIndex.Joint.RightFoot);
+            return map;
+        }
+
+        static CrossingIndex.VertexJoints[] ClassifyJoints(SkinnedMeshRenderer r, Dictionary<Transform, CrossingIndex.Joint> jointSkeleton)
+        {
+            if (!r || !r.sharedMesh) return Array.Empty<CrossingIndex.VertexJoints>();
+            var result = new CrossingIndex.VertexJoints[r.sharedMesh.vertexCount];
+            if (jointSkeleton == null || jointSkeleton.Count == 0 || r.bones == null || r.bones.Length == 0) return result;
+            var mapped = r.bones.Select(t => {
+                for (var p = t; p; p = p.parent)
+                    if (jointSkeleton.TryGetValue(p, out var jt)) return jt;
+                return CrossingIndex.Joint.Unknown;
+            }).ToArray();
+            var weights = r.sharedMesh.boneWeights;
+            for (int i = 0; i < weights.Length; i++)
+            {
+                var w = weights[i];
+                var j0 = CrossingIndex.Joint.Unknown; float w0 = 0f;
+                var j1 = CrossingIndex.Joint.Unknown; float w1 = 0f;
+                var j2 = CrossingIndex.Joint.Unknown; float w2 = 0f;
+                var j3 = CrossingIndex.Joint.Unknown; float w3 = 0f;
+                void Accum(int idx, float wt)
+                {
+                    if (wt <= 0f || idx < 0 || idx >= mapped.Length) return;
+                    var jt = mapped[idx];
+                    if (jt == CrossingIndex.Joint.Unknown) return;
+                    if (j0 == jt || j0 == CrossingIndex.Joint.Unknown) { j0 = jt; w0 += wt; return; }
+                    if (j1 == jt || j1 == CrossingIndex.Joint.Unknown) { j1 = jt; w1 += wt; return; }
+                    if (j2 == jt || j2 == CrossingIndex.Joint.Unknown) { j2 = jt; w2 += wt; return; }
+                    if (j3 == jt || j3 == CrossingIndex.Joint.Unknown) { j3 = jt; w3 += wt; }
+                }
+                Accum(w.boneIndex0, w.weight0);
+                Accum(w.boneIndex1, w.weight1);
+                Accum(w.boneIndex2, w.weight2);
+                Accum(w.boneIndex3, w.weight3);
+                // Pick top 2 summed canonical joints for this vertex
+                void Best(ref CrossingIndex.Joint bj, ref float bw, CrossingIndex.Joint cj, float cw)
+                {
+                    if (cw > bw) { bj = cj; bw = cw; }
+                }
+                var topA = CrossingIndex.Joint.Unknown; float topWa = 0f;
+                Best(ref topA, ref topWa, j0, w0);
+                Best(ref topA, ref topWa, j1, w1);
+                Best(ref topA, ref topWa, j2, w2);
+                Best(ref topA, ref topWa, j3, w3);
+                var topB = CrossingIndex.Joint.Unknown; float topWb = 0f;
+                if (j0 != topA) Best(ref topB, ref topWb, j0, w0);
+                if (j1 != topA) Best(ref topB, ref topWb, j1, w1);
+                if (j2 != topA) Best(ref topB, ref topWb, j2, w2);
+                if (j3 != topA) Best(ref topB, ref topWb, j3, w3);
+                result[i] = new CrossingIndex.VertexJoints(topA, topWa, topB, topWb);
+            }
+            return result;
+        }
     }
 }

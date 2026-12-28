@@ -433,7 +433,22 @@ namespace VRChatTools.Crossings
                 }
 
                 // 3) Discover real post-build menu toggles & radial sliders via AnimatorKnowledge
-                var know=Rig.AnimatorKnowledge.Analyze(Root);
+                // Also inspect GestureManager's runtime merged menu (if exposed) so VRCFury/NDMF submenus merged
+                // onto the runtime module without mutating desc.expressionsMenu are still discovered.
+                VRC.SDK3.Avatars.ScriptableObjects.VRCExpressionsMenu gmMenu = null;
+                if (useGm && gmMod != null)
+                {
+                    try
+                    {
+                        var mbf = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+                        var mt = gmMod.GetType();
+                        gmMenu = mt.GetProperty("Menu", mbf)?.GetValue(gmMod) as VRC.SDK3.Avatars.ScriptableObjects.VRCExpressionsMenu
+                            ?? mt.GetField("Menu", mbf)?.GetValue(gmMod) as VRC.SDK3.Avatars.ScriptableObjects.VRCExpressionsMenu
+                            ?? mt.GetField("_menu", mbf)?.GetValue(gmMod) as VRC.SDK3.Avatars.ScriptableObjects.VRCExpressionsMenu;
+                    }
+                    catch { gmMenu = null; }
+                }
+                var know=Rig.AnimatorKnowledge.Analyze(Root, gmMenu);
                 var skippedCosmetic=new List<string>();
                 var skippedLocomotion=new List<string>();
                 var requests=new List<(string DisplayName, string LiveKey, AnimatorControllerParameterType Type, float TargetVal)>();
@@ -451,6 +466,50 @@ namespace VRChatTools.Crossings
                     .ThenByDescending(p=>know.RelevantMenuParams.Contains(p.Name))
                     .ThenBy(p=>p.Name,StringComparer.Ordinal)
                     .ToList();
+
+                // Track non-excluded renderers that start inactive at rest; if any exist, also allow proven FX geometry
+                // parameters not listed on desc.expressionsMenu (e.g. runtime-merged addon toggles) as lower-priority fallbacks.
+                var inactiveAtBoot = new HashSet<string>(StringComparer.Ordinal);
+                for (int ri = 0; ri < originals.Length; ri++)
+                {
+                    var r = originals[ri];
+                    if (!r || r == Body || exclusions.ContainsKey(r) || Visible(r)) continue;
+                    string rp = AnimationUtility.CalculateTransformPath(r.transform, Root.transform);
+                    inactiveAtBoot.Add(string.IsNullOrEmpty(rp) ? r.name : rp);
+                }
+                if (inactiveAtBoot.Count > 0 && know.FxGeometryParams.Count > 0)
+                {
+                    var coveredLiveKeys = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var ms in menuSpecs)
+                    {
+                        string lk = ResolveLiveKey(ms.Name);
+                        if (!string.IsNullOrEmpty(lk)) coveredLiveKeys.Add(lk);
+                    }
+                    int fxFallbackCount = 0;
+                    foreach (var fxName in know.FxGeometryParams.OrderBy(n => n, StringComparer.Ordinal))
+                    {
+                        if (Rig.IsIgnoredParamName(fxName, fromMenu: false)) continue;
+                        string liveKey = ResolveLiveKey(fxName);
+                        if (string.IsNullOrEmpty(liveKey) || coveredLiveKeys.Contains(liveKey)) continue;
+                        if (!settings.ForceMenuTrials && (know.IsProvenCosmeticParam(fxName) || know.IsProvenCosmeticParam(liveKey))) continue;
+                        if (!settings.ForceMenuTrials && (know.IsLocomotionOnlyParam(fxName) || know.IsLocomotionOnlyParam(liveKey))) continue;
+                        var spec = know.MenuParams.TryGetValue(fxName, out var existing)
+                            ? existing
+                            : new Rig.MenuParamSpec
+                            {
+                                Name = fxName,
+                                ParamType = useGm && fullGmSnap.TryGetValue(liveKey, out var gmInfo)
+                                    ? gmInfo.ParamType
+                                    : AnimatorControllerParameterType.Bool,
+                                LegalValues = new List<float> { 1f }
+                            };
+                        menuSpecs.Add(spec);
+                        coveredLiveKeys.Add(liveKey);
+                        fxFallbackCount++;
+                    }
+                    if (fxFallbackCount > 0)
+                        Coverage.Add($"Added {fxFallbackCount} non-menu FX geometry control(s) to probe {inactiveAtBoot.Count} inactive-at-rest renderer(s).");
+                }
                 if(skippedCosmetic.Count>0)
                 {
                     Coverage.Add($"Skipped {skippedCosmetic.Count} proven-cosmetic menu toggle(s) (color/material/FX-only).");
@@ -936,6 +995,15 @@ namespace VRChatTools.Crossings
                             }
                         }
                         if(pairSwept>0) Coverage.Add($"Constrained t=2 interaction sweep: evaluated {pairSwept} packed combo(s) covering {totalPairsPlanned} interacting toggle pair(s).");
+                    }
+                    if (inactiveAtBoot.Count > 0)
+                    {
+                        foreach (var path in inactiveAtBoot.OrderBy(p => p, StringComparer.Ordinal))
+                        {
+                            int nStates = Tested.Count(t => string.Equals(t.Path, path, StringComparison.Ordinal));
+                            if (nStates > 0)
+                                Coverage.Add($"Inactive at rest (activated & scanned across {nStates} swept sample(s)): {path}");
+                        }
                     }
                     Coverage.Add($"Equivalent samples reused: {duplicate}");
                     Coverage.Add($"Play Mode auto-sweep ({driverName}): evaluated {swept} menu/slider state(s) × {sweepPoses.Count} pose(s).");

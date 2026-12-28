@@ -1017,6 +1017,61 @@ namespace VRChatTools.Crossings
             return sv;
         }
 
+        // Computes an unobstructed exterior camera direction, gimbal-safe up vector, and close-up distance.
+        // Preserves raycast-verified steep vertical viewDirs (dorsal toes/nails, under-foot soles, steep crotch)
+        // instead of forcing them back to a horizontal band, and tightens framing for small distal spots.
+        static void ComputeExteriorCameraPose(
+            Transform avatarRoot, Vector3 worldCenter, float worldRadius, float scale, Entry row,
+            float distMult, float minDistBase, float maxDistBase,
+            out Vector3 camOut, out Vector3 upVec, out float camDist)
+        {
+            Vector3 spineAtHeight = avatarRoot.position + avatarRoot.up * Vector3.Dot(worldCenter - avatarRoot.position, avatarRoot.up);
+            Vector3 radialOut = worldCenter - spineAtHeight;
+            if (radialOut.sqrMagnitude < 1e-5f) radialOut = avatarRoot.forward;
+            else radialOut.Normalize();
+
+            bool hasVerified = row != null && row.hasViewDir && row.viewDir.sqrMagnitude > 1e-4f;
+            camOut = hasVerified ? (avatarRoot.rotation * row.viewDir).normalized : radialOut;
+
+            bool steepVertical = Mathf.Abs(Vector3.Dot(camOut, Vector3.up)) > 0.65f;
+            if (!hasVerified)
+            {
+                camOut = (radialOut + Vector3.up * 0.18f).normalized;
+            }
+            else if (!steepVertical && Vector3.Dot(camOut, radialOut) < -0.35f)
+            {
+                // Horizontal ray pointing strongly inward toward the spine: fall back to radial outward
+                camOut = (radialOut + Vector3.up * 0.18f).normalized;
+            }
+            else if (!steepVertical)
+            {
+                camOut = (camOut + Vector3.up * 0.10f).normalized;
+            }
+
+            // Avoid LookRotation/LookAt gimbal lock when framing steeply from above (+Y) or below (-Y)
+            if (Mathf.Abs(Vector3.Dot(camOut, Vector3.up)) > 0.92f)
+            {
+                Vector3 horizRef = Vector3.ProjectOnPlane(radialOut, camOut);
+                if (horizRef.sqrMagnitude < 1e-4f) horizRef = Vector3.ProjectOnPlane(avatarRoot.forward, camOut);
+                upVec = horizRef.sqrMagnitude > 1e-4f ? horizRef.normalized : Vector3.forward;
+            }
+            else
+            {
+                upVec = Vector3.up;
+            }
+
+            string bone = row != null ? (row.bone ?? "") : "";
+            bool isDistal = bone.IndexOf("toe", StringComparison.OrdinalIgnoreCase) >= 0
+                || bone.IndexOf("foot", StringComparison.OrdinalIgnoreCase) >= 0
+                || bone.IndexOf("finger", StringComparison.OrdinalIgnoreCase) >= 0
+                || bone.IndexOf("thumb", StringComparison.OrdinalIgnoreCase) >= 0
+                || bone.IndexOf("hand", StringComparison.OrdinalIgnoreCase) >= 0;
+            float minDist = (isDistal || worldRadius < 0.035f * scale)
+                ? (minDistBase * 0.5f) * scale
+                : minDistBase * scale;
+            camDist = Mathf.Clamp(worldRadius * distMult, minDist, maxDistBase * scale);
+        }
+
         // Orbits the Scene View camera cleanly OUTSIDE the avatar facing directly at the clip
         // using the raycast-verified unobstructed exterior viewDir (or radial outward fallback),
         // preventing scene.Frame() from keeping an old angle that lands inside the limb/torso.
@@ -1067,23 +1122,9 @@ namespace VRChatTools.Crossings
                 wr=.25f*scale;
             }
 
-            // Compute outward camera direction from avatar-local unobstructed ViewDir (or radial outward from spine)
-            Vector3 spineAtHeight=targetAvatar.position+targetAvatar.up*Vector3.Dot(wc-targetAvatar.position,targetAvatar.up);
-            Vector3 radialOut=wc-spineAtHeight;
-            if(radialOut.sqrMagnitude<1e-5f) radialOut=targetAvatar.forward;
-            else radialOut.Normalize();
-
-            Vector3 camOut=row.hasViewDir && row.viewDir.sqrMagnitude>1e-4f
-                ? (targetAvatar.rotation*row.viewDir).normalized
-                : radialOut;
-            // If the saved viewDir points straight up/down or strongly inward toward the spine, blend with radialOut
-            if(Mathf.Abs(Vector3.Dot(camOut,Vector3.up))>.92f || Vector3.Dot(camOut,radialOut)<-.35f)
-                camOut=(radialOut+Vector3.up*.18f).normalized;
-            else
-                camOut=(camOut+Vector3.up*.12f).normalized;
-
-            float camDist=Mathf.Clamp(wr*4.5f,.28f*scale,.75f*scale);
-            Quaternion rot=Quaternion.LookRotation(-camOut,Vector3.up);
+            ComputeExteriorCameraPose(targetAvatar, wc, wr, scale, row, 4.2f, .28f, .75f,
+                out Vector3 camOut, out Vector3 upVec, out float camDist);
+            Quaternion rot=Quaternion.LookRotation(-camOut,upVec);
             sceneHighlight=true;
             scene.LookAt(wc,rot,camDist,scene.orthographic,false);
             SceneView.RepaintAll();
@@ -2110,17 +2151,10 @@ select_spot()";
                                 }
                                 else continue;
 
-                                Vector3 spineAtH=pRoot.position+pRoot.up*Vector3.Dot(wc-pRoot.position,pRoot.up);
-                                Vector3 radialOut=wc-spineAtH;
-                                radialOut=radialOut.sqrMagnitude<1e-5f ? pRoot.forward : radialOut.normalized;
-                                Vector3 camOut=row.hasViewDir && row.viewDir.sqrMagnitude>1e-4f ? (pRoot.rotation*row.viewDir).normalized : radialOut;
-                                if(Mathf.Abs(Vector3.Dot(camOut,Vector3.up))>.92f || Vector3.Dot(camOut,radialOut)<-.35f)
-                                    camOut=(radialOut+Vector3.up*.18f).normalized;
-                                else camOut=(camOut+Vector3.up*.12f).normalized;
-
-                                float camDist=Mathf.Clamp(wr*4.2f,.24f*scale,.62f*scale);
+                                ComputeExteriorCameraPose(pRoot, wc, wr, scale, row, 4.0f, .24f, .62f,
+                                    out Vector3 camOut, out Vector3 upVec, out float camDist);
                                 camGo.transform.position=wc+camOut*camDist;
-                                camGo.transform.LookAt(wc,Vector3.up);
+                                camGo.transform.LookAt(wc,upVec);
                                 lightGo.transform.rotation=camGo.transform.rotation*Quaternion.Euler(18f,-14f,0f);
 
                                 // Left half: Normal shaded close-up

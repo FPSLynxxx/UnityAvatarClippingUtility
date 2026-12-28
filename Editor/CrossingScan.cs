@@ -63,6 +63,7 @@ namespace VRChatTools.Crossings
         int totalCuts;
         bool segmentCapReached;
         readonly Dictionary<SkinnedMeshRenderer, CrossingIndex.Part[]> cachedParts = new Dictionary<SkinnedMeshRenderer, CrossingIndex.Part[]>();
+        readonly Dictionary<SkinnedMeshRenderer, CrossingIndex.VertexJoints[]> cachedJoints = new Dictionary<SkinnedMeshRenderer, CrossingIndex.VertexJoints[]>();
         readonly Dictionary<SkinnedMeshRenderer, string[]> cachedDominantBones = new Dictionary<SkinnedMeshRenderer, string[]>();
         readonly Dictionary<Transform, string> cachedPaths = new Dictionary<Transform, string>();
 
@@ -392,8 +393,11 @@ namespace VRChatTools.Crossings
             if (!Visible(body)) { Missing(state+" reference disabled"); return; }
             bool merged=settings.ReferenceSlot>=0;
             int startPairs=Pairs;
-            var skeleton=Skeleton(target.GetComponent<Animator>());
+            var targetAnim = target.GetComponent<Animator>();
+            var skeleton=Skeleton(targetAnim);
+            var jointSkeleton=JointSkeleton(targetAnim);
             var parts=new CrossingIndex.Part[targets.Length][];
+            var joints=new CrossingIndex.VertexJoints[targets.Length][];
             var indices = new int[targets.Length][];
             void RecordSkipped(string path, string reason)
             {
@@ -447,6 +451,9 @@ namespace VRChatTools.Crossings
                 if (!cachedParts.TryGetValue(originals[i], out var pCached))
                     cachedParts[originals[i]] = pCached = Classify(r, skeleton);
                 parts[i] = pCached;
+                if (!cachedJoints.TryGetValue(originals[i], out var jCached))
+                    cachedJoints[originals[i]] = jCached = ClassifyJoints(r, jointSkeleton);
+                joints[i] = jCached;
                 if (i == bi && !merged && originals[bi] == Body && settings.ExcludedRefSlots != null && settings.ExcludedRefSlots.Count > 0)
                 {
                     var kept = new List<int>();
@@ -660,9 +667,13 @@ namespace VRChatTools.Crossings
                     if (cuts.Count == 0) continue;
 
                     var regionJobs = new List<(bool Contact, List<Cut> Group)>();
-                    var byContact=cuts.GroupBy(c=>CrossingIndex.Incidental(
-                        CrossingIndex.Anchor(parts[bi],indices[bi],c.Body.Id),
-                        CrossingIndex.Anchor(parts[i],layerIds,c.Layer.Id)));
+                    var byContact=cuts.GroupBy(c=>
+                        CrossingIndex.Incidental(
+                            CrossingIndex.Anchor(parts[bi],indices[bi],c.Body.Id),
+                            CrossingIndex.Anchor(parts[i],layerIds,c.Layer.Id))
+                        || CrossingIndex.IncidentalByJointHops(
+                            joints[bi],indices[bi],c.Body.Id,
+                            joints[i],layerIds,c.Layer.Id));
                     foreach(var partition in byContact)
                         foreach (var grp in CrossingIndex.Regions(partition.ToList(),indices[bi]))
                             regionJobs.Add((partition.Key, grp));
@@ -889,9 +900,13 @@ namespace VRChatTools.Crossings
                             if (ccCuts.Count == 0) continue;
 
                             var ccJobs = new List<(bool Contact, List<Cut> Group)>();
-                            var ccByContact = ccCuts.GroupBy(c => CrossingIndex.Incidental(
-                                CrossingIndex.Anchor(parts[a], idsA, c.Body.Id),
-                                CrossingIndex.Anchor(parts[b], idsB, c.Layer.Id)));
+                            var ccByContact = ccCuts.GroupBy(c =>
+                                CrossingIndex.Incidental(
+                                    CrossingIndex.Anchor(parts[a], idsA, c.Body.Id),
+                                    CrossingIndex.Anchor(parts[b], idsB, c.Layer.Id))
+                                || CrossingIndex.IncidentalByJointHops(
+                                    joints[a], idsA, c.Body.Id,
+                                    joints[b], idsB, c.Layer.Id));
                             foreach (var partition in ccByContact)
                                 foreach (var grp in CrossingIndex.Regions(partition.ToList(), idsA))
                                     ccJobs.Add((partition.Key, grp));
@@ -1960,7 +1975,7 @@ namespace VRChatTools.Crossings
                     if (string.IsNullOrEmpty(outFile)) return;
                     var dir = System.IO.Path.GetDirectoryName(outFile);
                     if (!string.IsNullOrEmpty(dir)) System.IO.Directory.CreateDirectory(dir);
-                    System.IO.File.WriteAllText(outFile, payload, System.Text.Encoding.UTF8);
+                    System.IO.File.WriteAllText(outFile, payload, new System.Text.UTF8Encoding(false));
                 }
 
                 GameObject target = ResolveAvatar(aviName, out string resolveErr);

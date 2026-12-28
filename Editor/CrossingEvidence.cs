@@ -586,6 +586,171 @@ namespace VRChatTools.Crossings
         // Only classify a contact when both surfaces have unambiguous, non-adjacent Humanoid anchors.
         internal enum Part { Unknown, Trunk, Neck, LeftHand, RightHand, LeftArm, RightArm, LeftLeg, RightLeg, LeftFoot, RightFoot, Head }
 
+        // Canonical 19-joint Humanoid kinematic graph (UpperChest collapses to Chest, fingers to Hand, toes to Foot)
+        // so cross-limb brushes (e.g., forearm/sleeve vs hip/skirt or straddling Hips+UpperLeg triangles) are caught
+        // via O(1) shortest-path hop distance without relaxing the strict 3/3 Anchor(Part) invariant.
+        internal enum Joint : sbyte
+        {
+            Unknown = -1,
+            Hips = 0, Spine = 1, Chest = 2, Neck = 3, Head = 4,
+            LeftShoulder = 5, RightShoulder = 6,
+            LeftUpperArm = 7, RightUpperArm = 8,
+            LeftLowerArm = 9, RightLowerArm = 10,
+            LeftHand = 11, RightHand = 12,
+            LeftUpperLeg = 13, RightUpperLeg = 14,
+            LeftLowerLeg = 15, RightLowerLeg = 16,
+            LeftFoot = 17, RightFoot = 18
+        }
+
+        internal readonly struct VertexJoints
+        {
+            internal readonly Joint J0, J1;
+            internal readonly float W0, W1;
+            internal VertexJoints(Joint j0, float w0, Joint j1 = Joint.Unknown, float w1 = 0f)
+            { J0 = j0; W0 = w0; J1 = j1; W1 = w1; }
+        }
+
+        const int JointCount = 19;
+        static readonly int[,] JointHops = BuildJointHops();
+
+        static int[,] BuildJointHops()
+        {
+            var parents = new int[JointCount]
+            {
+                -1,                   // 0 Hips
+                (int)Joint.Hips,      // 1 Spine
+                (int)Joint.Spine,     // 2 Chest (includes UpperChest)
+                (int)Joint.Chest,     // 3 Neck
+                (int)Joint.Neck,      // 4 Head
+                (int)Joint.Chest,     // 5 LeftShoulder
+                (int)Joint.Chest,     // 6 RightShoulder
+                (int)Joint.LeftShoulder,  // 7 LeftUpperArm
+                (int)Joint.RightShoulder, // 8 RightUpperArm
+                (int)Joint.LeftUpperArm,  // 9 LeftLowerArm
+                (int)Joint.RightUpperArm, // 10 RightLowerArm
+                (int)Joint.LeftLowerArm,  // 11 LeftHand
+                (int)Joint.RightLowerArm, // 12 RightHand
+                (int)Joint.Hips,          // 13 LeftUpperLeg
+                (int)Joint.Hips,          // 14 RightUpperLeg
+                (int)Joint.LeftUpperLeg,  // 15 LeftLowerLeg
+                (int)Joint.RightUpperLeg, // 16 RightLowerLeg
+                (int)Joint.LeftLowerLeg,  // 17 LeftFoot
+                (int)Joint.RightLowerLeg  // 18 RightFoot
+            };
+            var dist = new int[JointCount, JointCount];
+            for (int i = 0; i < JointCount; i++)
+                for (int j = 0; j < JointCount; j++)
+                    dist[i, j] = i == j ? 0 : 99;
+            for (int i = 0; i < JointCount; i++)
+                if (parents[i] >= 0) { dist[i, parents[i]] = 1; dist[parents[i], i] = 1; }
+            for (int k = 0; k < JointCount; k++)
+                for (int i = 0; i < JointCount; i++)
+                    for (int j = 0; j < JointCount; j++)
+                        if (dist[i, k] + dist[k, j] < dist[i, j])
+                            dist[i, j] = dist[i, k] + dist[k, j];
+            return dist;
+        }
+
+        internal static int JointHopDistance(Joint a, Joint b)
+        {
+            int ia = (int)a, ib = (int)b;
+            if (ia < 0 || ia >= JointCount || ib < 0 || ib >= JointCount) return -1;
+            return JointHops[ia, ib];
+        }
+
+        struct FaceJointBag
+        {
+            internal Joint J0, J1, J2, J3, J4, J5;
+            internal float W0, W1, W2, W3, W4, W5;
+            internal int Count;
+            internal float TotalValid;
+
+            internal void Add(Joint j, float w)
+            {
+                if (j == Joint.Unknown || w <= 0f) return;
+                TotalValid += w;
+                if (Count > 0 && J0 == j) { W0 += w; return; }
+                if (Count > 1 && J1 == j) { W1 += w; return; }
+                if (Count > 2 && J2 == j) { W2 += w; return; }
+                if (Count > 3 && J3 == j) { W3 += w; return; }
+                if (Count > 4 && J4 == j) { W4 += w; return; }
+                if (Count > 5 && J5 == j) { W5 += w; return; }
+                switch (Count)
+                {
+                    case 0: J0 = j; W0 = w; Count = 1; break;
+                    case 1: J1 = j; W1 = w; Count = 2; break;
+                    case 2: J2 = j; W2 = w; Count = 3; break;
+                    case 3: J3 = j; W3 = w; Count = 4; break;
+                    case 4: J4 = j; W4 = w; Count = 5; break;
+                    case 5: J5 = j; W5 = w; Count = 6; break;
+                }
+            }
+
+            internal void Get(int idx, out Joint j, out float w)
+            {
+                switch (idx)
+                {
+                    case 0: j = J0; w = W0; return;
+                    case 1: j = J1; w = W1; return;
+                    case 2: j = J2; w = W2; return;
+                    case 3: j = J3; w = W3; return;
+                    case 4: j = J4; w = W4; return;
+                    default: j = J5; w = W5; return;
+                }
+            }
+        }
+
+        static void CollectFaceJoints(VertexJoints[] vJoints, int[] ids, int face, out FaceJointBag bag)
+        {
+            bag = default;
+            if (vJoints == null || ids == null) return;
+            int baseIdx = 3 * face;
+            if (baseIdx < 0 || baseIdx + 2 >= ids.Length) return;
+            for (int k = 0; k < 3; k++)
+            {
+                int vi = ids[baseIdx + k];
+                if (vi < 0 || vi >= vJoints.Length) continue;
+                ref readonly var vj = ref vJoints[vi];
+                bag.Add(vj.J0, vj.W0);
+                bag.Add(vj.J1, vj.W1);
+            }
+        }
+
+        // Cross-limb kinematic filter: returns true when both triangles have solid Humanoid coverage (>= 50% avg),
+        // share no joint (>= 5% avg on both sides), and every dominant joint pair (>= 20% avg) is >= 4 hops apart.
+        // Preserves armpit/shoulder (Chest<->UpperArm = 2, Spine<->UpperArm = 3) and long hem-to-foot (Hips<->Foot = 3),
+        // while catching forearm/sleeve vs hip/thigh/skirt (LowerArm<->Hips = 5, LowerArm<->UpperLeg = 6) even when
+        // triangles straddle Hips+UpperLeg (where strict 3/3 Anchor returns Part.Unknown).
+        internal static bool IncidentalByJointHops(
+            VertexJoints[] bodyJoints, int[] bodyIds, int bodyFace,
+            VertexJoints[] layerJoints, int[] layerIds, int layerFace)
+        {
+            if (bodyJoints == null || layerJoints == null || bodyJoints.Length == 0 || layerJoints.Length == 0)
+                return false;
+            CollectFaceJoints(bodyJoints, bodyIds, bodyFace, out var bBag);
+            if (bBag.TotalValid < 1.5f || bBag.Count == 0) return false;
+            CollectFaceJoints(layerJoints, layerIds, layerFace, out var lBag);
+            if (lBag.TotalValid < 1.5f || lBag.Count == 0) return false;
+
+            int minHop = int.MaxValue;
+            for (int bi = 0; bi < bBag.Count; bi++)
+            {
+                bBag.Get(bi, out var bj, out float bw);
+                for (int li = 0; li < lBag.Count; li++)
+                {
+                    lBag.Get(li, out var lj, out float lw);
+                    if (bj == lj && bw >= 0.15f && lw >= 0.15f) return false;
+                    if (bw >= 0.60f && lw >= 0.60f)
+                    {
+                        int h = JointHopDistance(bj, lj);
+                        if (h < 0) return false;
+                        if (h < minHop) minHop = h;
+                    }
+                }
+            }
+            return minHop != int.MaxValue && minHop >= 4;
+        }
+
         static bool AdjacentParts(Part a, Part b)
         {
             switch (a)

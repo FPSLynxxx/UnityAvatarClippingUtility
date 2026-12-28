@@ -722,7 +722,7 @@ namespace VRChatTools.Crossings
                 sb.AppendLine("</script>");
                 sb.AppendLine("</body></html>");
 
-                File.WriteAllText(path, sb.ToString(), Encoding.UTF8);
+                File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
                 long kb = new FileInfo(path).Length / 1024;
                 int pCnt = spotJpgBase64 != null ? spotJpgBase64.Count : 0;
                 if (interactive) Application.OpenURL(new Uri(path).AbsoluteUri);
