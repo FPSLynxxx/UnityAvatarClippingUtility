@@ -24,9 +24,10 @@ Standalone, universal, self-contained, nondestructive **VRChat SDK3 Clipping Che
 | [Editor/CrossingBuildCapture.cs](Editor/CrossingBuildCapture.cs) | Optional pre-upload SDK build hook (`IVRCSDKPreprocessAvatarCallback`) |
 | [Editor/CrossingRigSupport.cs](Editor/CrossingRigSupport.cs) | Shared, zero-legacy Humanoid posing, shader/UDIM & Cutout `_AlphaMask` visibility, Animator/menu knowledge, reflection-only `ApplyPhysBoneGravityPass`, `Log` (version-stamped Console + ring buffer + `BuildDiagnostics`), and 5-layer VRChat PlayableGraph support |
 | [Editor/UnityAvatarClippingUtility.Editor.asmdef](Editor/UnityAvatarClippingUtility.Editor.asmdef) | Editor-only `.asmdef` referencing VRCSDK3 with `VRC_SDK_VRCSDK3` define constraint & `versionDefines` (enables clean UPM/`Packages/` and non-VRChat project compiles) |
+| [Editor/Mcp/CrossingMcpTool.cs](Editor/Mcp/CrossingMcpTool.cs) | Optional zero-dependency `com.coplaydev.unity-mcp` bridge (`UnityAvatarClippingUtility.Mcp.asmdef`, gated by `UNITY_MCP_FOR_UNITY` `versionDefines`): auto-registers the native `clipping_utility` MCP tool with typed `[ToolParameter]` schemas, `snake_case` normalization, and structured JSON output |
 | [Test-Crossings.py](Test-Crossings.py) | Standalone Python + `csc` offline regression suite (`287` checks + BOM-free UTF-8 export guard) |
 | [build_unitypackage.py](build_unitypackage.py) | Deterministic release builder: builds Unity 2022.3 `.unitypackage` (`archtemp.tar` GZIP `FNAME` + GNU tar `0` PAX headers), VPM `.zip` with SHA-256, and updates `docs/index.json` + `docs/index.html` for GitHub Pages VCC/ALCOM installs |
-| [package.json](package.json) | UPM / VPM package manifest (`com.lynx.unity-avatar-clipping-utility`, `v1.2.1`, MIT) |
+| [package.json](package.json) | UPM / VPM package manifest (`com.lynx.unity-avatar-clipping-utility`, `v1.2.2-beta.1`, MIT) |
 | [docs/index.json](docs/index.json) | Hosted VPM repository listing (`https://fpslynxxx.github.io/UnityAvatarClippingUtility/index.json`) + `docs/index.html` 1-click Add to VCC / ALCOM landing page |
 
 ---
@@ -77,27 +78,33 @@ python build_unitypackage.py
 
 ---
 
-## Agent / MCP / CI Automation (`CrossingApi`)
+## Agent / MCP / CI Automation (`CrossingApi` & Optional Native `clipping_utility` Tool)
 
-`VRChatTools.Crossings.CrossingApi` is a `public static`, reflection-free headless API (`autoReferenced: true` in `UnityAvatarClippingUtility.Editor.asmdef`) returning compact inline JSON (`~3–6 KB`, never truncated by MCP):
+- **Native Unity MCP Tool (`com.coplaydev.unity-mcp`):** When `com.coplaydev.unity-mcp` is installed, [Editor/Mcp/CrossingMcpTool.cs](Editor/Mcp/CrossingMcpTool.cs) auto-registers the **`clipping_utility`** tool directly (compiled out completely via `UNITY_MCP_FOR_UNITY` `defineConstraints` when not installed).
+- **Direct C# / `execute_code` API:** `VRChatTools.Crossings.CrossingApi` is a `public static`, reflection-free headless API (`autoReferenced: true` in `UnityAvatarClippingUtility.Editor.asmdef`) returning compact inline JSON (`includeCoverage: false` by default so large Play Mode coverage logs never truncate MCP output):
 
 ```csharp
-// 1-line Edit Mode audit (compact JSON, syncs with Clipping Review & respects saved ignore/submesh rules)
-string json = VRChatTools.Crossings.CrossingApi.RunAuditJson();
+// Unified JSON command dispatcher (works cleanly under both Roslyn and CodeDom C# 6)
+string json = VRChatTools.Crossings.CrossingApi.ExecuteJson("{\"action\":\"list_avatars\"}");
+string json2 = VRChatTools.Crossings.CrossingApi.ExecuteJson("{\"action\":\"inspect_avatar\"}");
+string json3 = VRChatTools.Crossings.CrossingApi.ExecuteJson("{\"action\":\"audit\",\"extended\":true,\"checkClothingToClothing\":true,\"pairFilter\":\"all\"}");
 
-// CodeDom-friendly JSON-options overload (no positional arg traps)
-string json2 = VRChatTools.Crossings.CrossingApi.RunAuditWithOptionsJson("{\"extended\":true,\"sweepMenu\":false}");
-
-// Headless Play Mode audit (full VRCFury / d4rk / menu sweep) + status check
-string started = VRChatTools.Crossings.CrossingApi.StartPlayModeAudit();
+// Headless Play Mode audit (full VRCFury / d4rk / menu sweep + optional clothing-to-clothing), polling & cancel
+string started = VRChatTools.Crossings.CrossingApi.StartPlayModeAuditWithOptionsJson("{\"extended\":true,\"sweepMenu\":true,\"checkClothingToClothing\":true}");
 string status  = VRChatTools.Crossings.CrossingApi.GetPlayModeStatusJson();
+string cancel  = VRChatTools.Crossings.CrossingApi.CancelPlayModeAuditJson();
 
-// Read last scan, inspect one spot's full vertex IDs, copy its Blender bpy script, or manage mute rules
-string last    = VRChatTools.Crossings.CrossingApi.GetLastReportJson();
+// Filtered queries, on-demand coverage drill-down, visual PNG capture, Scene View focus, Blender script & mute rules
+string last    = VRChatTools.Crossings.CrossingApi.GetLastReportJson(pairFilter: "clothes", category: "external", garmentFilter: "");
+string cov     = VRChatTools.Crossings.CrossingApi.GetCoverageJson(maxLines: 80, filter: "Gap:");
 string detail  = VRChatTools.Crossings.CrossingApi.GetSpotDetailJson(site: 1);
+string preview = VRChatTools.Crossings.CrossingApi.CaptureSpotPreviewJson(site: 1, highContrastSplit: true); // Real | High-Contrast PNG
+string focused = VRChatTools.Crossings.CrossingApi.FocusSpotInSceneJson(site: 1, highContrast: true);
+string exited  = VRChatTools.Crossings.CrossingApi.ExitReviewModeJson();
+string html    = VRChatTools.Crossings.CrossingApi.ExportHtmlJson();
 string blender = VRChatTools.Crossings.CrossingApi.GetBlenderScript(site: 1);
 string rules   = VRChatTools.Crossings.CrossingApi.GetRulesJson();
-string muted   = VRChatTools.Crossings.CrossingApi.MuteSiteJson(site: 1, scope: "spot"); // spot|pair|bone|garment
+string muted   = VRChatTools.Crossings.CrossingApi.MuteSiteJson(site: 1, scope: "spot"); // spot|pair|cloth_pair|bone|garment
 string unmuted = VRChatTools.Crossings.CrossingApi.UnmuteSiteJson(site: 1);
 string diag    = VRChatTools.Crossings.CrossingApi.GetDiagnostics();
 ```

@@ -28,7 +28,7 @@ namespace VRChatTools.Crossings
             : (firstFrame < 0 ? "Waiting for selected avatar..."
             : $"Settling runtime frame {Math.Min(settleFrames, Time.frameCount - firstFrame)} / {settleFrames}"));
 
-        internal bool QueueApiPlayTest(GameObject targetAvatar, bool extended, bool sweepMenu, int maxMenuStates, int waitFrames, out string error, bool focusScene = false)
+        internal bool QueueApiPlayTest(GameObject targetAvatar, bool extended, bool sweepMenu, int maxMenuStates, int waitFrames, out string error, bool focusScene = false, bool checkClothingToClothing = false, bool checkNearMiss = false, SkinnedMeshRenderer onlyLayer = null)
         {
             error = "";
             if (EditorApplication.isCompiling)
@@ -42,8 +42,8 @@ namespace VRChatTools.Crossings
             var b = CrossingRigSupport.FindBaseBodyRenderer(targetAvatar);
             if (!b || !b.sharedMesh || !b.sharedMesh.isReadable)
             { error = "Base Body SkinnedMeshRenderer is missing or Read/Write is disabled."; return false; }
-            // Always clear single-layer/merged/shape overrides for API Play Mode audits
-            layer = null;
+            // Reset single-layer/merged/shape overrides before applying explicit API options
+            layer = onlyLayer;
             merged = false;
             shape = -1;
             if (targetAvatar != root)
@@ -59,6 +59,8 @@ namespace VRChatTools.Crossings
             sweepAllMenuStates = maxMenuStates >= 200;
             if (!sweepAllMenuStates) budget = Mathf.Clamp(maxMenuStates, 1, 200);
             settleFrames = Mathf.Clamp(waitFrames, 1, 120);
+            this.checkClothingToClothing = checkClothingToClothing;
+            this.checkNearMiss = checkNearMiss;
             apiQueuedOverride = true;
             apiSuppressSceneFocus = !focusScene;
             if (!QueueTest())
@@ -68,6 +70,18 @@ namespace VRChatTools.Crossings
                 error = string.IsNullOrEmpty(message) ? "Could not queue Play Mode audit." : message;
                 return false;
             }
+            return true;
+        }
+
+        internal bool CancelApiPlayTest(out string detail)
+        {
+            if (!queued)
+            {
+                detail = "No Play Mode audit is currently queued.";
+                return false;
+            }
+            CancelTest("Canceled via CrossingApi.");
+            detail = "Play Mode audit canceled.";
             return true;
         }
 

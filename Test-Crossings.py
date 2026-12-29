@@ -458,7 +458,7 @@ with tempfile.TemporaryDirectory() as temp:
                    env=dict(os.environ, MONO_PATH=str(core)), check=True)
 
 # Static source check: all Editor JSON/HTML File.WriteAllText writers must be BOM-free UTF-8 (new UTF8Encoding(false))
-for cs in sorted((Path(__file__).parent / "Editor").glob("*.cs")):
+for cs in sorted((Path(__file__).parent / "Editor").rglob("*.cs")):
     txt = cs.read_text(encoding="utf-8")
     if "File.WriteAllText" in txt and ("Encoding.UTF8)" in txt or "System.Text.Encoding.UTF8)" in txt):
         raise AssertionError(f"BOM-emitting Encoding.UTF8 found in {cs.name}; use new UTF8Encoding(false)")

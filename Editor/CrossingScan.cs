@@ -1323,7 +1323,7 @@ namespace VRChatTools.Crossings
     }
 
     /// <summary>
-    /// Public, reflection-free headless API for AI agents (Unity MCP execute_code), NUnit tests, and Unity -batchmode CI.
+    /// Public, reflection-free headless API for AI agents (Unity MCP native tool / execute_code), NUnit tests, and Unity -batchmode CI.
     /// Compact inline JSON by default (never floods MCP tool output), respects saved rules, and syncs with Clipping Review.
     /// </summary>
     public static class CrossingApi
@@ -1333,6 +1333,9 @@ namespace VRChatTools.Crossings
         {
             public string avatarName = "";
             public string onlyLayerName = "";
+            public string pairFilter = "all";      // all | body | clothes
+            public string category = "external";   // external | unsure | internal | contacts | all
+            public string garment = "";            // optional substring filter
             public bool extended = true;
             public bool sweepMenu = true;
             public bool includeRigidProps = true;
@@ -1342,10 +1345,64 @@ namespace VRChatTools.Crossings
             public bool respectSavedRules = true;
             public bool publishToReview = true;
             public bool includeUncertain = false;
+            public bool includeCoverage = false;
             public bool compact = true;
             public bool exportHtml = false;
             public float minDepthMm = 0.15f;
             public int maxSpots = 50;
+        }
+
+        [Serializable]
+        public sealed class PlayModeAuditRequest
+        {
+            public string avatarName = "";
+            public string onlyLayerName = "";
+            public bool extended = true;
+            public bool sweepMenu = true;
+            public bool checkClothingToClothing = false;
+            public bool checkNearMiss = false;
+            public bool focusScene = false;
+            public int maxMenuStates = 200;
+            public int waitFrames = 60;
+        }
+
+        [Serializable]
+        public sealed class CommandRequest
+        {
+            public string action = "";
+            public string avatarName = "";
+            public string onlyLayerName = "";
+            public string pairFilter = "all";
+            public string category = "external";
+            public string garment = "";
+            public string scope = "spot";
+            public string filter = "";
+            public string outputPath = "";
+            public bool extended = true;
+            public bool sweepMenu = true;
+            public bool includeRigidProps = true;
+            public bool skipAnatomy = true;
+            public bool checkNearMiss = false;
+            public bool checkClothingToClothing = false;
+            public bool respectSavedRules = true;
+            public bool publishToReview = true;
+            public bool includeUncertain = false;
+            public bool includeCoverage = false;
+            public bool compact = true;
+            public bool exportHtml = false;
+            public bool openBrowser = false;
+            public bool focusScene = false;
+            public bool highContrast = false;
+            public bool xray = false;
+            public bool highContrastSplit = true;
+            public float minDepthMm = 0.15f;
+            public int maxSpots = 50;
+            public int maxLines = 100;
+            public int maxMenuStates = 200;
+            public int waitFrames = 60;
+            public int site = 0;
+            public int width = 1024;
+            public int height = 512;
         }
 
         [Serializable]
@@ -1367,7 +1424,7 @@ namespace VRChatTools.Crossings
         {
             public int site, poseCount;
             public string garment, innerGarment, path, bone, pose, poseGroup, toggle, status, rootCauseHint;
-            public bool bodyFoldSelfContact;
+            public bool bodyFoldSelfContact, contact;
             public float depthMm, seamMm;
         }
 
@@ -1377,6 +1434,8 @@ namespace VRChatTools.Crossings
             public bool ok;
             public string error, toolVersion, avatar, reference, source, suite, time, htmlPath;
             public bool incomplete;
+            public int coverageCount;
+            public string[] coverageHighlights;
             public string[] coverage;
             public int elapsedMs, pairs, gaps, visibleCount, uncertainCount, hiddenCount, contactCount, mutedCount, nearMissCount, shownSpots, truncatedSpots;
             public SkippedRendererSummary[] skippedRenderers;
@@ -1390,7 +1449,7 @@ namespace VRChatTools.Crossings
         {
             public bool ok;
             public string error, toolVersion, avatar, garment, innerGarment, path, bone, worstPose, poseGroup, toggle, status, rootCauseHint;
-            public bool bodyFoldSelfContact;
+            public bool bodyFoldSelfContact, contact;
             public int site, poseCount;
             public float depthMm, seamMm;
             public Vector3 restCenterMm, restSizeMm;
@@ -1402,9 +1461,10 @@ namespace VRChatTools.Crossings
         [Serializable]
         public sealed class PlayModeStatusJson
         {
-            public bool ok, isPlaying, queued;
+            public bool ok, isPlaying, queued, incomplete;
+            public float progress;
             public string state, detail, toolVersion, lastScanAvatar, lastScanSource, lastScanTime;
-            public int visibleCount, uncertainCount, mutedCount;
+            public int lastScanElapsedMs, pairs, gaps, visibleCount, uncertainCount, mutedCount;
         }
 
         [Serializable]
@@ -1413,6 +1473,71 @@ namespace VRChatTools.Crossings
             public bool ok;
             public string error, toolVersion, avatar, message;
             public string[] rules;
+        }
+
+        [Serializable]
+        public sealed class AvatarSummary
+        {
+            public string name, baseBody;
+            public bool activeInHierarchy, bodyReadable;
+            public int rendererCount, activeRendererCount, savedRuleCount;
+        }
+
+        [Serializable]
+        public sealed class AvatarListJson
+        {
+            public bool ok;
+            public string error, toolVersion;
+            public AvatarSummary[] avatars;
+        }
+
+        [Serializable]
+        public sealed class RendererSummary
+        {
+            public string name, path, exclusion;
+            public bool activeInHierarchy, enabled, readable, isBaseBody, isExtraBody, autoSkipAnatomy, excludedClothToCloth;
+            public int vertices, triangles, subMeshCount, blendShapes;
+            public string[] materials;
+        }
+
+        [Serializable]
+        public sealed class AvatarInspectJson
+        {
+            public bool ok;
+            public string error, toolVersion, avatar, baseBody;
+            public bool activeInHierarchy, hasExpressionsMenu;
+            public int savedRuleCount;
+            public int[] excludedBodySlots;
+            public RendererSummary[] renderers;
+            public string[] geometryMenuControls;
+            public string[] cosmeticMenuControls;
+            public string[] locomotionMenuControls;
+        }
+
+        [Serializable]
+        public sealed class CapturePreviewJson
+        {
+            public bool ok;
+            public string error, toolVersion, avatar, garment, innerGarment, bone, pose, toggle, status, pngPath;
+            public int site, width, height;
+            public float depthMm, seamMm;
+        }
+
+        [Serializable]
+        public sealed class SimpleActionJson
+        {
+            public bool ok;
+            public string error, toolVersion, message, path;
+            public int site;
+        }
+
+        [Serializable]
+        public sealed class CoverageResultJson
+        {
+            public bool ok;
+            public string error, toolVersion, avatar, filter;
+            public int totalLines, matchedLines, returnedLines;
+            public string[] lines;
         }
 
         static GameObject ResolveAvatar(string avatarName, out string error)
@@ -1483,26 +1608,83 @@ namespace VRChatTools.Crossings
             }
         }
 
-        static AuditResultJson BuildResult(CrossingReport.Data d, float minDepthMm, string htmlPath, bool includeUncertain, bool respectSavedRules, int maxSpots)
+        static string[] BuildCoverageHighlights(string[] cov)
+        {
+            if (cov == null || cov.Length == 0) return Array.Empty<string>();
+            var list = new List<string>(16);
+            for (int i = 0; i < cov.Length; i++)
+            {
+                string line = cov[i];
+                if (string.IsNullOrEmpty(line)) continue;
+                bool keep = i < 2
+                    || line.StartsWith("Gap:", StringComparison.OrdinalIgnoreCase)
+                    || line.StartsWith("Play Mode ", StringComparison.OrdinalIgnoreCase)
+                    || line.StartsWith("Menu plan:", StringComparison.OrdinalIgnoreCase)
+                    || line.StartsWith("Skipped ", StringComparison.OrdinalIgnoreCase)
+                    || line.StartsWith("Inactive at rest", StringComparison.OrdinalIgnoreCase)
+                    || line.StartsWith("Added ", StringComparison.OrdinalIgnoreCase)
+                    || line.StartsWith("Constrained ", StringComparison.OrdinalIgnoreCase)
+                    || line.StartsWith("Isolated ", StringComparison.OrdinalIgnoreCase)
+                    || line.IndexOf(" ms | ", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (keep)
+                {
+                    list.Add(line);
+                    if (list.Count >= 20) break;
+                }
+            }
+            return list.ToArray();
+        }
+
+        static string SpotStatusLabel(CrossingReport.Entry r) =>
+            r.contact ? "Contact"
+            : r.visibility == (int)CrossingIndex.Exposure.ConfirmedVisible ? "Confirmed External"
+            : r.visibility == (int)CrossingIndex.Exposure.Open ? "Likely External"
+            : r.visibility == (int)CrossingIndex.Exposure.Uncertain ? "Unsure"
+            : "Likely Internal";
+
+        static AuditResultJson BuildResult(
+            CrossingReport.Data d, float minDepthMm, string htmlPath,
+            bool includeUncertain, bool respectSavedRules, int maxSpots,
+            bool includeCoverage = false, string pairFilter = "all", string category = "external", string garmentFilter = "")
         {
             if (float.IsNaN(minDepthMm) || float.IsInfinity(minDepthMm) || minDepthMm < 0f) minDepthMm = 0f;
             var rows = d.rows ?? Array.Empty<CrossingReport.Entry>();
             var muted = respectSavedRules ? CrossingReport.LoadSavedMutedRules(d.avatar) : null;
             bool IsMuted(CrossingReport.Entry e) => muted != null && CrossingReport.MatchesRuleSet(e, muted);
 
+            string pf = (pairFilter ?? "all").Trim().ToLowerInvariant();
+            bool MatchPair(CrossingReport.Entry e) =>
+                pf == "body" ? string.IsNullOrEmpty(e.sourcePath)
+                : pf == "clothes" ? !string.IsNullOrEmpty(e.sourcePath)
+                : true;
+
+            string gf = (garmentFilter ?? "").Trim();
+            bool MatchGarment(CrossingReport.Entry e) =>
+                string.IsNullOrEmpty(gf)
+                || ((e.path ?? "").IndexOf(gf, StringComparison.OrdinalIgnoreCase) >= 0)
+                || ((e.sourcePath ?? "").IndexOf(gf, StringComparison.OrdinalIgnoreCase) >= 0)
+                || (CrossingReport.Friendly((e.path ?? "").Split('/').Last()).IndexOf(gf, StringComparison.OrdinalIgnoreCase) >= 0);
+
             var siteBest = rows.GroupBy(x => x.site).Select(g => new {
                 Best = g.OrderByDescending(x => x.visibility).ThenByDescending(x => x.depth).ThenByDescending(x => x.seam).First(),
                 PoseCount = g.Select(x => x.pose).Distinct().Count()
-            }).OrderBy(x => x.Best.contact).ThenByDescending(x => x.Best.visibility).ThenByDescending(x => x.Best.depth).ToArray();
+            })
+            .Where(x => MatchPair(x.Best) && MatchGarment(x.Best))
+            .OrderBy(x => x.Best.contact).ThenByDescending(x => x.Best.visibility).ThenByDescending(x => x.Best.depth).ToArray();
 
             bool PassDepth(CrossingReport.Entry e) => !IsMuted(e) && (minDepthMm <= .001f || e.depth >= minDepthMm || (e.depth <= .0001f && e.seam >= 1.5f && e.closedLoop));
             int mutedCount = siteBest.Count(x => !x.Best.contact && x.Best.visibility != (int)CrossingIndex.Exposure.Blocked && IsMuted(x.Best));
             var visible = siteBest.Where(x => !x.Best.contact && x.Best.visibility >= (int)CrossingIndex.Exposure.Open && PassDepth(x.Best)).ToArray();
             var uncertain = siteBest.Where(x => !x.Best.contact && x.Best.visibility == (int)CrossingIndex.Exposure.Uncertain && PassDepth(x.Best)).ToArray();
-            int hidden = siteBest.Count(x => !x.Best.contact && x.Best.visibility == (int)CrossingIndex.Exposure.Blocked);
-            int contacts = siteBest.Count(x => x.Best.contact);
+            var hiddenList = siteBest.Where(x => !x.Best.contact && x.Best.visibility == (int)CrossingIndex.Exposure.Blocked && !IsMuted(x.Best)).ToArray();
+            var contactList = siteBest.Where(x => x.Best.contact && !IsMuted(x.Best)).ToArray();
 
-            var pool = includeUncertain ? visible.Concat(uncertain).ToArray() : visible;
+            string cat = (category ?? "external").Trim().ToLowerInvariant();
+            var pool = cat == "unsure" ? uncertain
+                : cat == "internal" ? hiddenList
+                : cat == "contacts" ? contactList
+                : cat == "all" ? visible.Concat(uncertain).Concat(hiddenList).Concat(contactList).ToArray()
+                : (includeUncertain ? visible.Concat(uncertain).ToArray() : visible);
             int take = maxSpots > 0 ? Math.Min(maxSpots, pool.Length) : pool.Length;
 
             var garmentSummary = visible
@@ -1529,8 +1711,9 @@ namespace VRChatTools.Crossings
                     pose = CrossingReport.PoseName(r.pose),
                     poseGroup = CrossingReport.PoseGroupName(r.pose),
                     toggle = CrossingReport.AttributeToggleCause(d, r).ShortLabel ?? "",
-                    status = r.visibility == (int)CrossingIndex.Exposure.ConfirmedVisible ? "Confirmed External" : r.visibility == (int)CrossingIndex.Exposure.Open ? "Likely External" : "Unsure",
+                    status = SpotStatusLabel(r),
                     bodyFoldSelfContact = r.bodyFoldSelfContact,
+                    contact = r.contact,
                     rootCauseHint = r.rootCauseHint ?? "",
                     depthMm = (float)Math.Round(r.depth, 2),
                     seamMm = (float)Math.Round(r.seam, 1)
@@ -1541,6 +1724,7 @@ namespace VRChatTools.Crossings
                 .Select(s => new SkippedRendererSummary { path = s.path, reason = s.reason })
                 .ToArray();
 
+            var rawCov = d.coverage ?? Array.Empty<string>();
             return new AuditResultJson {
                 ok = true,
                 error = "",
@@ -1554,12 +1738,14 @@ namespace VRChatTools.Crossings
                 elapsedMs = d.milliseconds,
                 pairs = d.pairs,
                 gaps = d.gaps,
-                incomplete = d.gaps>0 || d.pairs==0,
-                coverage = d.coverage ?? Array.Empty<string>(),
+                incomplete = d.gaps > 0 || d.pairs == 0,
+                coverageCount = rawCov.Length,
+                coverageHighlights = BuildCoverageHighlights(rawCov),
+                coverage = includeCoverage ? rawCov : Array.Empty<string>(),
                 visibleCount = visible.Length,
                 uncertainCount = uncertain.Length,
-                hiddenCount = hidden,
-                contactCount = contacts,
+                hiddenCount = hiddenList.Length,
+                contactCount = contactList.Length,
                 mutedCount = mutedCount,
                 nearMissCount = d.nearMisses,
                 shownSpots = spots.Length,
@@ -1569,6 +1755,120 @@ namespace VRChatTools.Crossings
                 poseGroupSummary = poseGroupSummary,
                 spots = spots
             };
+        }
+
+        public static string ListAvatarsJson(bool compact = true)
+        {
+            try
+            {
+                var avis = Object.FindObjectsOfType<VRC.SDK3.Avatars.Components.VRCAvatarDescriptor>(true)
+                    .Where(a => a && a.gameObject.scene.IsValid())
+                    .OrderByDescending(a => a.gameObject.activeInHierarchy)
+                    .ThenBy(a => a.gameObject.name, StringComparer.Ordinal)
+                    .Select(a => {
+                        var go = a.gameObject;
+                        var smrs = go.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+                        var body = CrossingRigSupport.FindBaseBodyRenderer(go);
+                        var rules = CrossingReport.LoadSavedMutedRules(go.name);
+                        return new AvatarSummary {
+                            name = go.name,
+                            activeInHierarchy = go.activeInHierarchy,
+                            baseBody = body ? body.name : "",
+                            bodyReadable = body && body.sharedMesh && body.sharedMesh.isReadable,
+                            rendererCount = smrs.Length,
+                            activeRendererCount = smrs.Count(r => r && r.enabled && r.gameObject.activeInHierarchy),
+                            savedRuleCount = rules.Count
+                        };
+                    }).ToArray();
+                return JsonUtility.ToJson(new AvatarListJson { ok = true, error = "", toolVersion = CrossingRigSupport.VersionTag, avatars = avis }, !compact);
+            }
+            catch (Exception ex)
+            {
+                return JsonUtility.ToJson(new AvatarListJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, error = ex.GetBaseException().Message, avatars = Array.Empty<AvatarSummary>() }, !compact);
+            }
+        }
+
+        public static string InspectAvatarJson(string avatarName = null, bool compact = true)
+        {
+            try
+            {
+                GameObject target = ResolveAvatar(avatarName, out string err);
+                if (!target)
+                    return JsonUtility.ToJson(new AvatarInspectJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, error = err }, !compact);
+                var body = CrossingRigSupport.FindBaseBodyRenderer(target);
+                var opts = new CrossingScan.Options();
+                LoadSavedInspectorRules(target, body, opts, out var manualExclusions);
+                var manualSet = manualExclusions != null ? new HashSet<SkinnedMeshRenderer>(manualExclusions) : new HashSet<SkinnedMeshRenderer>();
+                var extraBodySet = new HashSet<SkinnedMeshRenderer>(opts.ExtraBodies);
+                var c2cExcSet = new HashSet<SkinnedMeshRenderer>(opts.ExcludedClothToCloth);
+
+                var smrs = target.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+                var renderers = new RendererSummary[smrs.Length];
+                for (int i = 0; i < smrs.Length; i++)
+                {
+                    var r = smrs[i];
+                    var mesh = r ? r.sharedMesh : null;
+                    string path = r ? AnimationUtility.CalculateTransformPath(r.transform, target.transform) : "";
+                    if (string.IsNullOrEmpty(path) && r) path = r.name;
+                    bool autoSkip = r && r != body && LayerFilter.AutoSkip(r.name);
+                    string exc = r == body ? "BaseBody"
+                        : extraBodySet.Contains(r) ? "ExtraBody"
+                        : manualSet.Contains(r) ? "Manual"
+                        : autoSkip ? "AutoSkipAnatomy" : "";
+                    int triCount = 0;
+                    if (mesh && mesh.isReadable)
+                        for (int s = 0; s < mesh.subMeshCount; s++)
+                            if (mesh.GetTopology(s) == MeshTopology.Triangles) triCount += (int)(mesh.GetIndexCount(s) / 3);
+                    renderers[i] = new RendererSummary {
+                        name = r ? r.name : "",
+                        path = path,
+                        exclusion = exc,
+                        activeInHierarchy = r && r.gameObject.activeInHierarchy,
+                        enabled = r && r.enabled && !r.forceRenderingOff,
+                        readable = mesh && mesh.isReadable,
+                        isBaseBody = r == body,
+                        isExtraBody = extraBodySet.Contains(r),
+                        autoSkipAnatomy = autoSkip,
+                        excludedClothToCloth = c2cExcSet.Contains(r),
+                        vertices = mesh ? mesh.vertexCount : 0,
+                        triangles = triCount,
+                        subMeshCount = mesh ? mesh.subMeshCount : 0,
+                        blendShapes = mesh ? mesh.blendShapeCount : 0,
+                        materials = r && r.sharedMaterials != null ? r.sharedMaterials.Select(m => m ? m.name : "null").ToArray() : Array.Empty<string>()
+                    };
+                }
+
+                var know = CrossingRigSupport.AnimatorKnowledge.Analyze(target);
+                var geomCtrls = new List<string>();
+                var cosmCtrls = new List<string>();
+                var locoCtrls = new List<string>();
+                foreach (var p in know.MenuParams.Values.Where(x => x.FromMenu).OrderBy(x => x.Name, StringComparer.Ordinal))
+                {
+                    if (know.IsProvenCosmeticParam(p.Name)) cosmCtrls.Add(p.Name);
+                    else if (know.IsLocomotionOnlyParam(p.Name)) locoCtrls.Add(p.Name);
+                    else geomCtrls.Add(p.Name);
+                }
+
+                return JsonUtility.ToJson(new AvatarInspectJson {
+                    ok = true,
+                    error = "",
+                    toolVersion = CrossingRigSupport.VersionTag,
+                    avatar = target.name,
+                    baseBody = body ? body.name : "",
+                    activeInHierarchy = target.activeInHierarchy,
+                    hasExpressionsMenu = know.HasExpressionsMenu,
+                    savedRuleCount = CrossingReport.LoadSavedMutedRules(target.name).Count,
+                    excludedBodySlots = opts.ExcludedRefSlots.ToArray(),
+                    renderers = renderers,
+                    geometryMenuControls = geomCtrls.ToArray(),
+                    cosmeticMenuControls = cosmCtrls.ToArray(),
+                    locomotionMenuControls = locoCtrls.ToArray()
+                }, !compact);
+            }
+            catch (Exception ex)
+            {
+                return JsonUtility.ToJson(new AvatarInspectJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, error = ex.GetBaseException().Message }, !compact);
+            }
         }
 
         public static string RunAuditWithOptionsJson(string optionsJson)
@@ -1596,7 +1896,11 @@ namespace VRChatTools.Crossings
                     respectSavedRules: req.respectSavedRules,
                     publishToReview: req.publishToReview,
                     compact: req.compact,
-                    maxSpots: req.maxSpots);
+                    maxSpots: req.maxSpots,
+                    includeCoverage: req.includeCoverage,
+                    pairFilter: req.pairFilter,
+                    category: req.category,
+                    garmentFilter: req.garment);
             }
             catch (Exception ex)
             {
@@ -1620,7 +1924,11 @@ namespace VRChatTools.Crossings
             bool respectSavedRules = true,
             bool publishToReview = true,
             bool compact = true,
-            int maxSpots = 50)
+            int maxSpots = 50,
+            bool includeCoverage = false,
+            string pairFilter = "all",
+            string category = "external",
+            string garmentFilter = "")
         {
             try
             {
@@ -1667,7 +1975,7 @@ namespace VRChatTools.Crossings
 
                 var muted = respectSavedRules ? CrossingReport.LoadSavedMutedRules(data.avatar) : null;
                 string htmlPath = exportHtml ? CrossingReport.ExportAndOpenHtml(data, minDepthMm, muted, openBrowser: false) : "";
-                var res = BuildResult(data, minDepthMm, htmlPath, includeUncertain, respectSavedRules, maxSpots);
+                var res = BuildResult(data, minDepthMm, htmlPath, includeUncertain, respectSavedRules, maxSpots, includeCoverage, pairFilter, category, garmentFilter);
                 if (exportHtml && string.IsNullOrEmpty(htmlPath))
                 {
                     res.ok = false;
@@ -1688,18 +1996,52 @@ namespace VRChatTools.Crossings
             }
         }
 
-        public static string GetLastReportJson(float minDepthMm = 0.15f, bool includeUncertain = false, bool respectSavedRules = true, bool compact = true, int maxSpots = 50)
+        public static string GetLastReportJson(
+            float minDepthMm = 0.15f, bool includeUncertain = false, bool respectSavedRules = true,
+            bool compact = true, int maxSpots = 50, bool includeCoverage = false,
+            string pairFilter = "all", string category = "external", string garmentFilter = "")
         {
             try
             {
                 var d = CrossingReport.CurrentData;
                 if (d == null)
                     return JsonUtility.ToJson(new AuditResultJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, error = "No report in current session." }, !compact);
-                return JsonUtility.ToJson(BuildResult(d, minDepthMm, "", includeUncertain, respectSavedRules, maxSpots), !compact);
+                return JsonUtility.ToJson(BuildResult(d, minDepthMm, "", includeUncertain, respectSavedRules, maxSpots, includeCoverage, pairFilter, category, garmentFilter), !compact);
             }
             catch (Exception ex)
             {
                 return JsonUtility.ToJson(new AuditResultJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, error = ex.GetBaseException().Message }, !compact);
+            }
+        }
+
+        public static string GetCoverageJson(int maxLines = 100, string filter = null, bool compact = true)
+        {
+            try
+            {
+                var d = CrossingReport.CurrentData;
+                if (d == null)
+                    return JsonUtility.ToJson(new CoverageResultJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, error = "No report in current session." }, !compact);
+                var raw = d.coverage ?? Array.Empty<string>();
+                string f = (filter ?? "").Trim();
+                var matched = string.IsNullOrEmpty(f)
+                    ? raw
+                    : raw.Where(l => l != null && l.IndexOf(f, StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
+                int take = maxLines > 0 ? Math.Min(maxLines, matched.Length) : matched.Length;
+                return JsonUtility.ToJson(new CoverageResultJson {
+                    ok = true,
+                    error = "",
+                    toolVersion = CrossingRigSupport.VersionTag,
+                    avatar = d.avatar ?? "",
+                    filter = f,
+                    totalLines = raw.Length,
+                    matchedLines = matched.Length,
+                    returnedLines = take,
+                    lines = matched.Take(take).ToArray()
+                }, !compact);
+            }
+            catch (Exception ex)
+            {
+                return JsonUtility.ToJson(new CoverageResultJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, error = ex.GetBaseException().Message }, !compact);
             }
         }
 
@@ -1729,8 +2071,9 @@ namespace VRChatTools.Crossings
                     worstPose = CrossingReport.PoseName(best.pose),
                     poseGroup = CrossingReport.PoseGroupName(best.pose),
                     toggle = CrossingReport.AttributeToggleCause(d, best).ShortLabel ?? "",
-                    status = best.contact ? "Contact" : best.visibility == (int)CrossingIndex.Exposure.ConfirmedVisible ? "Confirmed External" : best.visibility == (int)CrossingIndex.Exposure.Open ? "Likely External" : best.visibility == (int)CrossingIndex.Exposure.Uncertain ? "Unsure" : "Likely Internal",
+                    status = SpotStatusLabel(best),
                     bodyFoldSelfContact = best.bodyFoldSelfContact,
+                    contact = best.contact,
                     rootCauseHint = best.rootCauseHint ?? "",
                     depthMm = (float)Math.Round(best.depth, 2),
                     seamMm = (float)Math.Round(best.seam, 1),
@@ -1744,6 +2087,106 @@ namespace VRChatTools.Crossings
             catch (Exception ex)
             {
                 return JsonUtility.ToJson(new SpotDetailJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, site = site, error = ex.GetBaseException().Message }, !compact);
+            }
+        }
+
+        public static string CaptureSpotPreviewJson(int site, string outputPath = null, int width = 1024, int height = 512, bool highContrastSplit = true, bool compact = true)
+        {
+            try
+            {
+                var d = CrossingReport.CurrentData;
+                if (d == null || d.rows == null)
+                    return JsonUtility.ToJson(new CapturePreviewJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, site = site, error = "No report in current session." }, !compact);
+                var best = d.rows.Where(r => r.site == site).OrderByDescending(r => r.visibility).ThenByDescending(r => r.depth).ThenByDescending(r => r.seam).FirstOrDefault();
+                if (best == null)
+                    return JsonUtility.ToJson(new CapturePreviewJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, avatar = d.avatar, site = site, error = $"Site #{site} not found." }, !compact);
+                if (!CrossingReport.CaptureSingleSpotPreviewPng(d, best, outputPath, width, height, highContrastSplit, out string savedPath, out string err))
+                    return JsonUtility.ToJson(new CapturePreviewJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, avatar = d.avatar, site = site, error = err }, !compact);
+                int outW = Mathf.Clamp(width, 128, 2048);
+                int outH = Mathf.Clamp(height, 128, 2048);
+                if (highContrastSplit) outW = Math.Max(64, outW / 2) * 2;
+                return JsonUtility.ToJson(new CapturePreviewJson {
+                    ok = true,
+                    error = "",
+                    toolVersion = CrossingRigSupport.VersionTag,
+                    avatar = d.avatar,
+                    site = site,
+                    garment = CrossingReport.Friendly((best.path ?? "").Split('/').Last()),
+                    innerGarment = string.IsNullOrEmpty(best.sourcePath) ? "" : CrossingReport.Friendly(best.sourcePath.Split('/').Last()),
+                    bone = CrossingReport.Friendly(best.bone, true),
+                    pose = CrossingReport.PoseName(best.pose),
+                    toggle = CrossingReport.AttributeToggleCause(d, best).ShortLabel ?? "",
+                    status = SpotStatusLabel(best),
+                    pngPath = savedPath,
+                    width = outW,
+                    height = outH,
+                    depthMm = (float)Math.Round(best.depth, 2),
+                    seamMm = (float)Math.Round(best.seam, 1)
+                }, !compact);
+            }
+            catch (Exception ex)
+            {
+                return JsonUtility.ToJson(new CapturePreviewJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, site = site, error = ex.GetBaseException().Message }, !compact);
+            }
+        }
+
+        public static string FocusSpotInSceneJson(int site, bool highContrast = false, bool xray = false, bool compact = true)
+        {
+            try
+            {
+                var d = CrossingReport.CurrentData;
+                if (d == null || d.rows == null)
+                    return JsonUtility.ToJson(new SimpleActionJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, site = site, error = "No report in current session." }, !compact);
+                var best = d.rows.Where(r => r.site == site).OrderByDescending(r => r.visibility).ThenByDescending(r => r.depth).ThenByDescending(r => r.seam).FirstOrDefault();
+                if (best == null)
+                    return JsonUtility.ToJson(new SimpleActionJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, site = site, error = $"Site #{site} not found." }, !compact);
+                var host = CrossingInspector.EnsureReviewHostForApi(showTab: false);
+                string err = "";
+                if (!host || !host.FocusSpotHeadless(best, highContrast, xray, out err))
+                    return JsonUtility.ToJson(new SimpleActionJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, site = site, error = string.IsNullOrEmpty(err) ? "Could not focus spot in Scene View." : err }, !compact);
+                return JsonUtility.ToJson(new SimpleActionJson {
+                    ok = true,
+                    error = "",
+                    toolVersion = CrossingRigSupport.VersionTag,
+                    site = site,
+                    message = $"Focused site #{site} ({CrossingReport.Friendly((best.path ?? "").Split('/').Last())} · {CrossingReport.Friendly(best.bone, true)}) in Scene View."
+                }, !compact);
+            }
+            catch (Exception ex)
+            {
+                return JsonUtility.ToJson(new SimpleActionJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, site = site, error = ex.GetBaseException().Message }, !compact);
+            }
+        }
+
+        public static string ExitReviewModeJson(bool compact = true)
+        {
+            try
+            {
+                CrossingReport.ExitReviewModeHeadless();
+                return JsonUtility.ToJson(new SimpleActionJson { ok = true, error = "", toolVersion = CrossingRigSupport.VersionTag, message = "Cleared temporary pose previews and restored Scene View camera." }, !compact);
+            }
+            catch (Exception ex)
+            {
+                return JsonUtility.ToJson(new SimpleActionJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, error = ex.GetBaseException().Message }, !compact);
+            }
+        }
+
+        public static string ExportHtmlJson(float minDepthMm = 0.15f, bool openBrowser = false, bool respectSavedRules = true, bool compact = true)
+        {
+            try
+            {
+                var d = CrossingReport.CurrentData;
+                if (d == null)
+                    return JsonUtility.ToJson(new SimpleActionJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, error = "No report in current session." }, !compact);
+                var muted = respectSavedRules ? CrossingReport.LoadSavedMutedRules(d.avatar) : null;
+                string htmlPath = CrossingReport.ExportAndOpenHtml(d, minDepthMm, muted, openBrowser: openBrowser);
+                if (string.IsNullOrEmpty(htmlPath))
+                    return JsonUtility.ToJson(new SimpleActionJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, error = "HTML report export failed (see Console / Diagnostics)." }, !compact);
+                return JsonUtility.ToJson(new SimpleActionJson { ok = true, error = "", toolVersion = CrossingRigSupport.VersionTag, path = htmlPath, message = "Exported interactive HTML report." }, !compact);
+            }
+            catch (Exception ex)
+            {
+                return JsonUtility.ToJson(new SimpleActionJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, error = ex.GetBaseException().Message }, !compact);
             }
         }
 
@@ -1770,12 +2213,22 @@ namespace VRChatTools.Crossings
                 if (best == null)
                     return JsonUtility.ToJson(new RulesResultJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, avatar = d.avatar, error = $"Site #{site} not found." }, !compact);
                 string s = (scope ?? "spot").Trim().ToLowerInvariant();
-                if (s != "spot" && s != "pair" && s != "bone" && s != "garment")
-                    return JsonUtility.ToJson(new RulesResultJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, avatar = d.avatar, error = $"Invalid scope '{scope}'. Expected 'spot', 'pair', 'bone', or 'garment'." }, !compact);
-                string rule = s == "garment" ? $"G:{best.path}"
-                    : s == "bone" ? $"B:{best.bone}"
-                    : s == "pair" ? $"P:{best.path}|{best.bone}"
-                    : CrossingReport.SpotRule(best);
+                if (s != "spot" && s != "pair" && s != "bone" && s != "garment" && s != "cloth_pair")
+                    return JsonUtility.ToJson(new RulesResultJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, avatar = d.avatar, error = $"Invalid scope '{scope}'. Expected 'spot', 'pair', 'cloth_pair', 'bone', or 'garment'." }, !compact);
+                string rule;
+                if (s == "cloth_pair")
+                {
+                    rule = CrossingReport.PairRule(best);
+                    if (string.IsNullOrEmpty(rule))
+                        return JsonUtility.ToJson(new RulesResultJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, avatar = d.avatar, error = $"Site #{site} is not a clothing-to-clothing spot." }, !compact);
+                }
+                else
+                {
+                    rule = s == "garment" ? $"G:{best.path}"
+                        : s == "bone" ? $"B:{best.bone}"
+                        : s == "pair" ? $"P:{CrossingReport.RulePathKey(best)}|{best.bone}"
+                        : CrossingReport.SpotRule(best);
+                }
                 var rules = CrossingReport.LoadSavedMutedRules(d.avatar);
                 rules.Add(rule);
                 CrossingReport.SaveMutedRulesForAvatar(d.avatar, rules);
@@ -1829,22 +2282,72 @@ namespace VRChatTools.Crossings
             }
         }
 
-        public static string StartPlayModeAudit(string avatarName = null, bool extended = true, bool sweepMenu = true, int maxMenuStates = 200, int waitFrames = 60, bool focusScene = false)
+        public static string StartPlayModeAuditWithOptionsJson(string optionsJson)
+        {
+            var req = new PlayModeAuditRequest();
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(optionsJson))
+                    JsonUtility.FromJsonOverwrite(optionsJson, req);
+                return StartPlayModeAudit(
+                    avatarName: string.IsNullOrEmpty(req.avatarName) ? null : req.avatarName,
+                    extended: req.extended,
+                    sweepMenu: req.sweepMenu,
+                    maxMenuStates: req.maxMenuStates,
+                    waitFrames: req.waitFrames,
+                    focusScene: req.focusScene,
+                    checkClothingToClothing: req.checkClothingToClothing,
+                    checkNearMiss: req.checkNearMiss,
+                    onlyLayerName: string.IsNullOrEmpty(req.onlyLayerName) ? null : req.onlyLayerName);
+            }
+            catch (Exception ex)
+            {
+                return JsonUtility.ToJson(new PlayModeStatusJson { ok = false, isPlaying = EditorApplication.isPlaying, state = "error", detail = ex.GetBaseException().Message, toolVersion = CrossingRigSupport.VersionTag }, false);
+            }
+        }
+
+        public static string StartPlayModeAudit(
+            string avatarName = null, bool extended = true, bool sweepMenu = true,
+            int maxMenuStates = 200, int waitFrames = 60, bool focusScene = false,
+            bool checkClothingToClothing = false, bool checkNearMiss = false, string onlyLayerName = null)
         {
             try
             {
                 var target = ResolveAvatar(avatarName, out string err);
                 if (!target)
                     return JsonUtility.ToJson(new PlayModeStatusJson { ok = false, isPlaying = EditorApplication.isPlaying, state = "error", detail = err, toolVersion = CrossingRigSupport.VersionTag }, false);
-                var insp = EditorWindow.GetWindow<CrossingInspector>("Clipping Check", false);
-                if (!insp.QueueApiPlayTest(target, extended, sweepMenu, maxMenuStates, waitFrames, out string qErr, focusScene))
+                SkinnedMeshRenderer onlyLayer = null;
+                if (!string.IsNullOrEmpty(onlyLayerName))
+                {
+                    onlyLayer = target.GetComponentsInChildren<SkinnedMeshRenderer>(true)
+                        .FirstOrDefault(r => r && string.Equals(r.name, onlyLayerName, StringComparison.OrdinalIgnoreCase));
+                    if (!onlyLayer)
+                        return JsonUtility.ToJson(new PlayModeStatusJson { ok = false, isPlaying = EditorApplication.isPlaying, state = "error", detail = $"Layer '{onlyLayerName}' not found under {target.name}.", toolVersion = CrossingRigSupport.VersionTag }, false);
+                }
+                var insp = EditorWindow.GetWindow<CrossingInspector>("Avatar Clipping Utility", false);
+                if (!insp.QueueApiPlayTest(target, extended, sweepMenu, maxMenuStates, waitFrames, out string qErr, focusScene, checkClothingToClothing, checkNearMiss, onlyLayer))
                     return JsonUtility.ToJson(new PlayModeStatusJson { ok = false, isPlaying = EditorApplication.isPlaying, state = "error", detail = qErr, toolVersion = CrossingRigSupport.VersionTag }, false);
-                CrossingRigSupport.Log.Info($"[API] Queued Play Mode audit on '{target.name}' (extended={extended}, sweepMenu={sweepMenu}, waitFrames={waitFrames}).");
+                CrossingRigSupport.Log.Info($"[API] Queued Play Mode audit on '{target.name}' (extended={extended}, sweepMenu={sweepMenu}, c2c={checkClothingToClothing}, waitFrames={waitFrames}).");
                 return GetPlayModeStatusJson();
             }
             catch (Exception ex)
             {
                 return JsonUtility.ToJson(new PlayModeStatusJson { ok = false, isPlaying = EditorApplication.isPlaying, state = "error", detail = ex.GetBaseException().Message, toolVersion = CrossingRigSupport.VersionTag }, false);
+            }
+        }
+
+        public static string CancelPlayModeAuditJson(bool compact = true)
+        {
+            try
+            {
+                var insp = Resources.FindObjectsOfTypeAll<CrossingInspector>().FirstOrDefault();
+                if (!insp || !insp.CancelApiPlayTest(out string detail))
+                    return JsonUtility.ToJson(new SimpleActionJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, error = insp ? "No Play Mode audit is currently queued." : "No active Clipping Utility window." }, !compact);
+                return JsonUtility.ToJson(new SimpleActionJson { ok = true, error = "", toolVersion = CrossingRigSupport.VersionTag, message = detail }, !compact);
+            }
+            catch (Exception ex)
+            {
+                return JsonUtility.ToJson(new SimpleActionJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, error = ex.GetBaseException().Message }, !compact);
             }
         }
 
@@ -1873,12 +2376,17 @@ namespace VRChatTools.Crossings
                     ok = !failed,
                     isPlaying = EditorApplication.isPlaying,
                     queued = queued,
+                    incomplete = d != null && (d.gaps > 0 || d.pairs == 0),
+                    progress = queued && insp ? (float)Math.Round(insp.PlayTestProgress, 2) : (d != null && !failed ? 1f : 0f),
                     state = state,
                     detail = detail,
                     toolVersion = CrossingRigSupport.VersionTag,
                     lastScanAvatar = d != null ? d.avatar : "",
                     lastScanSource = d != null ? d.source : "",
                     lastScanTime = d != null ? d.time : "",
+                    lastScanElapsedMs = d != null ? (int)d.milliseconds : 0,
+                    pairs = d != null ? d.pairs : 0,
+                    gaps = d != null ? d.gaps : 0,
                     visibleCount = vis,
                     uncertainCount = unc,
                     mutedCount = muted
@@ -1920,11 +2428,95 @@ namespace VRChatTools.Crossings
         }
 
         /// <summary>
+        /// Single unified JSON command dispatcher for MCP tools, CodeDom callers, and scripts.
+        /// Pass {"action":"&lt;name&gt;", ...}. Supported actions:
+        /// list_avatars, inspect_avatar, audit, start_play_mode, play_status, cancel_play_mode,
+        /// last_report, spot_detail, capture_spot, focus_spot, exit_review, blender_script,
+        /// mute, unmute, rules, coverage, export_html, save_baseline, compare_baseline, diagnostics.
+        /// </summary>
+        public static string ExecuteJson(string commandJson)
+        {
+            var req = new CommandRequest();
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(commandJson))
+                    JsonUtility.FromJsonOverwrite(commandJson, req);
+                string act = (req.action ?? "").Trim().ToLowerInvariant();
+                switch (act)
+                {
+                    case "list_avatars": return ListAvatarsJson(req.compact);
+                    case "inspect_avatar": return InspectAvatarJson(string.IsNullOrEmpty(req.avatarName) ? null : req.avatarName, req.compact);
+                    case "audit":
+                    case "run_audit":
+                    {
+                        GameObject target = ResolveAvatar(req.avatarName, out string err);
+                        if (!target) return JsonUtility.ToJson(new AuditResultJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, error = err }, !req.compact);
+                        return RunAuditJson(target, req.extended, req.sweepMenu, req.includeRigidProps, req.skipAnatomy,
+                            req.checkNearMiss, req.checkClothingToClothing, req.minDepthMm, req.exportHtml,
+                            string.IsNullOrEmpty(req.onlyLayerName) ? null : req.onlyLayerName,
+                            req.includeUncertain, req.respectSavedRules, req.publishToReview, req.compact,
+                            req.maxSpots, req.includeCoverage, req.pairFilter, req.category, req.garment);
+                    }
+                    case "start_play_mode":
+                        return StartPlayModeAudit(
+                            string.IsNullOrEmpty(req.avatarName) ? null : req.avatarName,
+                            req.extended, req.sweepMenu, req.maxMenuStates, req.waitFrames, req.focusScene,
+                            req.checkClothingToClothing, req.checkNearMiss,
+                            string.IsNullOrEmpty(req.onlyLayerName) ? null : req.onlyLayerName);
+                    case "play_status":
+                    case "status":
+                        return GetPlayModeStatusJson(req.minDepthMm, req.respectSavedRules, req.compact);
+                    case "cancel_play_mode":
+                        return CancelPlayModeAuditJson(req.compact);
+                    case "last_report":
+                    case "get_spots":
+                        return GetLastReportJson(req.minDepthMm, req.includeUncertain, req.respectSavedRules, req.compact, req.maxSpots, req.includeCoverage, req.pairFilter, req.category, req.garment);
+                    case "spot_detail":
+                        return GetSpotDetailJson(req.site, req.compact);
+                    case "capture_spot":
+                        return CaptureSpotPreviewJson(req.site, string.IsNullOrEmpty(req.outputPath) ? null : req.outputPath, req.width, req.height, req.highContrastSplit, req.compact);
+                    case "focus_spot":
+                        return FocusSpotInSceneJson(req.site, req.highContrast, req.xray, req.compact);
+                    case "exit_review":
+                        return ExitReviewModeJson(req.compact);
+                    case "blender_script":
+                        return JsonUtility.ToJson(new SimpleActionJson { ok = true, error = "", toolVersion = CrossingRigSupport.VersionTag, site = req.site, message = GetBlenderScript(req.site) }, !req.compact);
+                    case "mute":
+                        return MuteSiteJson(req.site, req.scope, req.compact);
+                    case "unmute":
+                        return UnmuteSiteJson(req.site, req.compact);
+                    case "rules":
+                        return GetRulesJson(string.IsNullOrEmpty(req.avatarName) ? null : req.avatarName, req.compact);
+                    case "coverage":
+                        return GetCoverageJson(req.maxLines, string.IsNullOrEmpty(req.filter) ? null : req.filter, req.compact);
+                    case "export_html":
+                        return ExportHtmlJson(req.minDepthMm, req.openBrowser, req.respectSavedRules, req.compact);
+                    case "save_baseline":
+                        return SaveBaselineJson(req.compact);
+                    case "compare_baseline":
+                        return CompareBaselineJson(req.compact);
+                    case "diagnostics":
+                        return JsonUtility.ToJson(new SimpleActionJson { ok = true, error = "", toolVersion = CrossingRigSupport.VersionTag, message = GetDiagnostics() }, !req.compact);
+                    default:
+                        return JsonUtility.ToJson(new SimpleActionJson {
+                            ok = false,
+                            toolVersion = CrossingRigSupport.VersionTag,
+                            error = $"Unknown action '{req.action}'. Supported: list_avatars, inspect_avatar, audit, start_play_mode, play_status, cancel_play_mode, last_report, spot_detail, capture_spot, focus_spot, exit_review, blender_script, mute, unmute, rules, coverage, export_html, save_baseline, compare_baseline, diagnostics."
+                        }, !req.compact);
+                }
+            }
+            catch (Exception ex)
+            {
+                return JsonUtility.ToJson(new SimpleActionJson { ok = false, toolVersion = CrossingRigSupport.VersionTag, error = ex.GetBaseException().Message }, !req.compact);
+            }
+        }
+
+        /// <summary>
         /// Unity CLI entrypoint:
         /// Unity.exe -batchmode -quit -projectPath &lt;path&gt; -executeMethod VRChatTools.Crossings.CrossingApi.RunBatchMode
         ///   [-clippingAvatar &lt;name&gt;] [-clippingExtended] [-clippingNoSweep] [-clippingNoRules] [-clippingIncludeUncertain]
-        ///   [-clippingNearMiss] [-clippingMinDepth &lt;mm&gt;] [-clippingLayer &lt;name&gt;] [-clippingOut &lt;file.json&gt;]
-        ///   [-clippingHtml] [-clippingFailOnClip] [-clippingFailOnUncertain]
+        ///   [-clippingNearMiss] [-clippingClothToCloth] [-clippingMinDepth &lt;mm&gt;] [-clippingLayer &lt;name&gt;]
+        ///   [-clippingOut &lt;file.json&gt;] [-clippingHtml] [-clippingFailOnClip] [-clippingFailOnUncertain]
         /// </summary>
         public static void RunBatchMode()
         {
@@ -1999,7 +2591,8 @@ namespace VRChatTools.Crossings
                     onlyLayerName: layerName,
                     includeUncertain: includeUncertain,
                     respectSavedRules: respectRules,
-                    compact: false);
+                    compact: false,
+                    includeCoverage: true);
                 WriteOut(json);
                 Debug.Log("[ClippingCheck BatchMode]\n" + json);
                 var parsed = JsonUtility.FromJson<AuditResultJson>(json);

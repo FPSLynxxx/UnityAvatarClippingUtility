@@ -88,6 +88,16 @@ namespace VRChatTools.Crossings
             w.RebuildUi();
         }
 
+        internal static CrossingReport EnsureReviewHostForApi(bool showTab = false)
+        {
+            var w = Resources.FindObjectsOfTypeAll<CrossingInspector>().FirstOrDefault()
+                ?? GetWindow<CrossingInspector>("Avatar Clipping Utility", false);
+            w.EnsureReviewHost();
+            w.reviewHost.LoadHeadless(CrossingReport.CurrentData);
+            if (showTab) { w.activeWorkbenchTab = 1; w.ShowTab(); w.RebuildUi(); }
+            return w.reviewHost;
+        }
+
         internal static void OnReportPublished(CrossingReport.Data snapshot, bool open)
         {
             foreach (var w in Resources.FindObjectsOfTypeAll<CrossingInspector>())

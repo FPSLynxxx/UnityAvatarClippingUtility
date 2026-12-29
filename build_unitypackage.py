@@ -127,26 +127,35 @@ def build_package() -> str:
         with open(tmp_path, "wb") as raw_f:
             with gzip.GzipFile(filename="archtemp.tar", mode="wb", fileobj=raw_f, mtime=now) as gz:
                 with tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as tar:
-                    # Folder entries
-                    for folder in (INSTALL_ROOT, f"{INSTALL_ROOT}/Editor"):
+                    # Folder entries (including optional Editor subdirectories like Editor/Mcp)
+                    editor_dir = os.path.join(ROOT, "Editor")
+                    sub_dirs = []
+                    editor_files = []
+                    for cur_root, dirs, files in os.walk(editor_dir):
+                        dirs.sort()
+                        rel_dir = os.path.relpath(cur_root, editor_dir).replace("\\", "/")
+                        if rel_dir != ".":
+                            sub_dirs.append(rel_dir)
+                        for fname in sorted(files):
+                            if not (fname.endswith(".cs") or fname.endswith(".asmdef")):
+                                continue
+                            rel_file = fname if rel_dir == "." else f"{rel_dir}/{fname}"
+                            editor_files.append((os.path.join(cur_root, fname), rel_file))
+
+                    folders = [INSTALL_ROOT, f"{INSTALL_ROOT}/Editor"] + [f"{INSTALL_ROOT}/Editor/{d}" for d in sub_dirs]
+                    for folder in folders:
                         guid = make_guid(folder)
                         add_dir(tar, guid, now)
                         add_bytes(tar, f"{guid}/asset.meta", FOLDER_META.format(guid=guid).encode("utf-8"), now)
                         add_bytes(tar, f"{guid}/pathname", folder.encode("utf-8"), now)
 
-                    # Editor C# scripts and .asmdef
-                    editor_dir = os.path.join(ROOT, "Editor")
-                    for fname in sorted(os.listdir(editor_dir)):
-                        if not (fname.endswith(".cs") or fname.endswith(".asmdef")):
-                            continue
-                        src = os.path.join(editor_dir, fname)
-                        if not os.path.isfile(src):
-                            continue
-                        asset_path = f"{INSTALL_ROOT}/Editor/{fname}"
+                    # Editor C# scripts and .asmdef (root + optional subdirs)
+                    for src, rel_file in editor_files:
+                        asset_path = f"{INSTALL_ROOT}/Editor/{rel_file}"
                         guid = make_guid(asset_path)
                         with open(src, "rb") as f:
                             raw = f.read()
-                        meta_tpl = ASMDEF_META if fname.endswith(".asmdef") else CS_META
+                        meta_tpl = ASMDEF_META if rel_file.endswith(".asmdef") else CS_META
                         add_dir(tar, guid, now)
                         add_bytes(tar, f"{guid}/asset", raw, now)
                         add_bytes(tar, f"{guid}/asset.meta", meta_tpl.format(guid=guid).encode("utf-8"), now)
@@ -208,18 +217,24 @@ def build_vpm_zip_and_listing(now: int) -> tuple[str, str, str]:
             write_zip_bytes(zf, "Editor.meta", FOLDER_META.format(guid=make_guid(f"{INSTALL_ROOT}/Editor")).encode("utf-8"))
 
             editor_dir = os.path.join(ROOT, "Editor")
-            for fname in sorted(os.listdir(editor_dir)):
-                if not (fname.endswith(".cs") or fname.endswith(".asmdef")):
-                    continue
-                src = os.path.join(editor_dir, fname)
-                if not os.path.isfile(src):
-                    continue
-                with open(src, "rb") as f:
-                    raw = f.read()
-                guid = make_guid(f"{INSTALL_ROOT}/Editor/{fname}")
-                meta_tpl = ASMDEF_META if fname.endswith(".asmdef") else CS_META
-                write_zip_bytes(zf, f"Editor/{fname}", raw)
-                write_zip_bytes(zf, f"Editor/{fname}.meta", meta_tpl.format(guid=guid).encode("utf-8"))
+            for cur_root, dirs, files in os.walk(editor_dir):
+                dirs.sort()
+                rel_dir = os.path.relpath(cur_root, editor_dir).replace("\\", "/")
+                if rel_dir != ".":
+                    write_zip_bytes(zf, f"Editor/{rel_dir}.meta", FOLDER_META.format(guid=make_guid(f"{INSTALL_ROOT}/Editor/{rel_dir}")).encode("utf-8"))
+                for fname in sorted(files):
+                    if not (fname.endswith(".cs") or fname.endswith(".asmdef")):
+                        continue
+                    src = os.path.join(cur_root, fname)
+                    if not os.path.isfile(src):
+                        continue
+                    rel_file = fname if rel_dir == "." else f"{rel_dir}/{fname}"
+                    with open(src, "rb") as f:
+                        raw = f.read()
+                    guid = make_guid(f"{INSTALL_ROOT}/Editor/{rel_file}")
+                    meta_tpl = ASMDEF_META if fname.endswith(".asmdef") else CS_META
+                    write_zip_bytes(zf, f"Editor/{rel_file}", raw)
+                    write_zip_bytes(zf, f"Editor/{rel_file}.meta", meta_tpl.format(guid=guid).encode("utf-8"))
 
             for doc_name in ("README.md", "LICENSE"):
                 doc_src = os.path.join(ROOT, doc_name)

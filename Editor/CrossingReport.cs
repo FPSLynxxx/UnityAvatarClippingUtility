@@ -662,7 +662,7 @@ namespace VRChatTools.Crossings
             catch(Exception ex) { EditorUtility.DisplayDialog("Open Reports Folder","Could not open reports folder:\n"+ex.Message,"OK"); }
         }
 
-        static string RulePathKey(Entry e) =>
+        internal static string RulePathKey(Entry e) =>
             string.IsNullOrEmpty(e.sourcePath) ? (e.path ?? "") : $"{e.sourcePath}>{e.path}";
 
         internal static string SpotRule(Entry e)

@@ -2027,6 +2027,222 @@ def select_spot():
 select_spot()";
         }
 
+        // Renders an isolated offscreen PNG of a single spot in its exact pose & toggle state
+        // (side-by-side Real | High-Contrast by default, or single Real view) without mutating the live avatar.
+        internal static bool CaptureSingleSpotPreviewPng(
+            Data d, Entry row, string outputPath, int width, int height, bool highContrastSplit,
+            out string savedPath, out string error)
+        {
+            savedPath = "";
+            error = "";
+            if (d == null || row == null) { error = "No report or spot available."; return false; }
+
+            Transform avatar = null;
+            var avis = UnityEngine.Object.FindObjectsOfType<VRC.SDK3.Avatars.Components.VRCAvatarDescriptor>();
+            var match = avis.FirstOrDefault(a => a && a.gameObject.activeInHierarchy && string.Equals(a.gameObject.name, d.avatar, StringComparison.Ordinal))
+                ?? avis.FirstOrDefault(a => a && string.Equals(a.gameObject.name, d.avatar, StringComparison.Ordinal));
+            if (match) avatar = match.transform;
+            else
+            {
+                var go = GameObject.Find(d.avatar);
+                if (go) avatar = go.transform;
+            }
+            if (!avatar) { error = $"Avatar '{d.avatar}' not found in current scene."; return false; }
+
+            int outW = Mathf.Clamp(width, 128, 2048);
+            int outH = Mathf.Clamp(height, 128, 2048);
+            int halfW = highContrastSplit ? Math.Max(64, outW / 2) : outW;
+            if (highContrastSplit) outW = halfW * 2;
+
+            float aviHeight = CrossingRigSupport.ResolveAvatarHeightM(avatar.gameObject);
+            float scale = Mathf.Clamp(aviHeight / 1.6f, 0.15f, 4f);
+            RenderTexture rt = null;
+            Texture2D comp = null;
+            GameObject camGo = null;
+            GameObject lightGo = null;
+            GameObject holder = null;
+            var prevRt = RenderTexture.active;
+            bool prevAsyncCompile = ShaderUtil.allowAsyncCompilation;
+            bool hadHcBody = hcBodyMat != null, hadHcLayer = hcLayerMat != null;
+
+            var extraBodyNames = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+            string ebRaw = CrossingInspector.GetAvatarPrefString(d.avatar, "ExtraBodies");
+            if (!string.IsNullOrEmpty(ebRaw))
+                foreach (var p in ebRaw.Split('\n'))
+                {
+                    var leaf = (p ?? "").Trim().Split('/').Last();
+                    if (leaf.Length > 0) extraBodyNames.Add(leaf);
+                }
+
+            try
+            {
+                ShaderUtil.allowAsyncCompilation = false;
+                rt = new RenderTexture(halfW, outH, 24, RenderTextureFormat.ARGB32) { hideFlags = HideFlags.HideAndDontSave };
+                comp = new Texture2D(outW, outH, TextureFormat.RGB24, false) { hideFlags = HideFlags.HideAndDontSave };
+                camGo = new GameObject("_CrossingApiCam") { hideFlags = HideFlags.HideAndDontSave };
+                var cam = camGo.AddComponent<Camera>();
+                cam.enabled = false;
+                cam.targetTexture = rt;
+                cam.clearFlags = CameraClearFlags.SolidColor;
+                cam.backgroundColor = new Color(0.075f, 0.095f, 0.125f, 1f);
+                cam.fieldOfView = 28f;
+                cam.nearClipPlane = 0.01f;
+                cam.farClipPlane = 30f;
+
+                lightGo = new GameObject("_CrossingApiLight") { hideFlags = HideFlags.HideAndDontSave };
+                var lgt = lightGo.AddComponent<Light>();
+                lgt.type = LightType.Directional;
+                var rp = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+                bool isHdrp = rp != null && rp.GetType().Name.IndexOf("HD", StringComparison.OrdinalIgnoreCase) >= 0;
+                lgt.intensity = isHdrp ? 60000f : 1.15f;
+                lgt.color = Color.white;
+
+                Vector3 isoOffset = new Vector3(120f * scale, 0f, 0f);
+                using (var paramSession = CrossingScan.CreateRuntimeParamSession(avatar.gameObject))
+                {
+                    if (paramSession.IsActive && !paramSession.ApplyStateLabel(row.pose))
+                        paramSession.RestoreAll();
+                    holder = CrossingScan.BuildDisposablePosePreview(avatar.gameObject, row.pose, isoOffset, out var pRoot, out _);
+                    if (!holder || !pRoot) { error = "Could not build disposable pose preview for spot."; return false; }
+
+                    Vector3 wc;
+                    float wr;
+                    if (row.hasPosedArea && row.posedLines != null && row.posedLines.Length >= 2)
+                    {
+                        var b = new Bounds(pRoot.TransformPoint(row.posedLines[0]), Vector3.zero);
+                        for (int k = 1; k < row.posedLines.Length; k++) b.Encapsulate(pRoot.TransformPoint(row.posedLines[k]));
+                        wc = b.center; wr = Mathf.Max(0.02f * scale, b.extents.magnitude);
+                    }
+                    else if (row.hasPosedArea)
+                    {
+                        wc = pRoot.TransformPoint(row.posedCenter);
+                        wr = Mathf.Max(0.02f * scale, row.posedRadius);
+                    }
+                    else if (row.hasArea)
+                    {
+                        wc = pRoot.TransformPoint(row.center);
+                        wr = Mathf.Max(0.02f * scale, row.radius);
+                    }
+                    else { error = "Spot has no spatial coordinates to frame."; return false; }
+
+                    ComputeExteriorCameraPose(pRoot, wc, wr, scale, row, 4.0f, 0.24f, 0.62f,
+                        out Vector3 camOut, out Vector3 upVec, out float camDist);
+                    camGo.transform.position = wc + camOut * camDist;
+                    camGo.transform.LookAt(wc, upVec);
+                    lightGo.transform.rotation = camGo.transform.rotation * Quaternion.Euler(18f, -14f, 0f);
+
+                    RenderTexture.active = rt;
+                    cam.Render();
+                    comp.ReadPixels(new Rect(0, 0, halfW, outH), 0, 0, false);
+
+                    if (highContrastSplit)
+                    {
+                        var bodyMat = GetHighContrastMat(true);
+                        var layerMat = GetHighContrastMat(false);
+                        if (bodyMat && layerMat)
+                        {
+                            var mrs = holder.GetComponentsInChildren<MeshRenderer>(false);
+                            var origMats = mrs.Select(m => m.sharedMaterials).ToArray();
+                            var savedRenMpbs = new MaterialPropertyBlock[mrs.Length];
+                            var savedSubMpbs = new MaterialPropertyBlock[mrs.Length][];
+                            string innerLeaf = string.IsNullOrEmpty(row.sourcePath) ? "" : row.sourcePath.Split('/').Last();
+                            for (int mi = 0; mi < mrs.Length; mi++)
+                            {
+                                if (!mrs[mi]) continue;
+                                bool isInner = !string.IsNullOrEmpty(innerLeaf)
+                                    ? string.Equals(mrs[mi].name, innerLeaf, StringComparison.Ordinal)
+                                    : (string.Equals(mrs[mi].name, d.reference, StringComparison.Ordinal) || extraBodyNames.Contains(mrs[mi].name));
+                                var tm = isInner ? bodyMat : layerMat;
+                                var arr = new Material[Math.Max(1, origMats[mi].Length)];
+                                for (int s = 0; s < arr.Length; s++) arr[s] = tm;
+                                if (mrs[mi].HasPropertyBlock())
+                                {
+                                    var rb = new MaterialPropertyBlock();
+                                    mrs[mi].GetPropertyBlock(rb);
+                                    savedRenMpbs[mi] = rb;
+                                    mrs[mi].SetPropertyBlock(null);
+                                    savedSubMpbs[mi] = new MaterialPropertyBlock[origMats[mi].Length];
+                                    for (int s = 0; s < origMats[mi].Length; s++)
+                                    {
+                                        var sb = new MaterialPropertyBlock();
+                                        mrs[mi].GetPropertyBlock(sb, s);
+                                        if (!sb.isEmpty) { savedSubMpbs[mi][s] = sb; mrs[mi].SetPropertyBlock(null, s); }
+                                    }
+                                }
+                                mrs[mi].sharedMaterials = arr;
+                            }
+                            cam.Render();
+                            comp.ReadPixels(new Rect(0, 0, halfW, outH), halfW, 0, false);
+                            for (int mi = 0; mi < mrs.Length; mi++)
+                            {
+                                if (!mrs[mi]) continue;
+                                mrs[mi].sharedMaterials = origMats[mi];
+                                if (savedRenMpbs[mi] != null) mrs[mi].SetPropertyBlock(savedRenMpbs[mi]);
+                                if (savedSubMpbs[mi] != null)
+                                    for (int s = 0; s < savedSubMpbs[mi].Length; s++)
+                                        if (savedSubMpbs[mi][s] != null) mrs[mi].SetPropertyBlock(savedSubMpbs[mi][s], s);
+                            }
+                        }
+                        else comp.ReadPixels(new Rect(0, 0, halfW, outH), halfW, 0, false);
+                        DrawRingOnTex(comp, halfW + halfW / 2, outH / 2, Math.Max(14, outH / 14), new Color(1f, 0.86f, 0.18f, 1f));
+                    }
+                    else
+                    {
+                        DrawRingOnTex(comp, halfW / 2, outH / 2, Math.Max(14, outH / 14), new Color(1f, 0.86f, 0.18f, 1f));
+                    }
+
+                    comp.Apply(false, false);
+                    byte[] png = ImageConversion.EncodeToPNG(comp);
+                    if (png == null || png.Length == 0) { error = "PNG encoding produced empty output."; return false; }
+
+                    string dest = string.IsNullOrWhiteSpace(outputPath)
+                        ? System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"UnityAvatarClippingUtility_Site{row.site}_{DateTime.UtcNow:yyyyMMdd_HHmmss}.png")
+                        : outputPath.Trim();
+                    string dir = System.IO.Path.GetDirectoryName(dest);
+                    if (!string.IsNullOrEmpty(dir)) System.IO.Directory.CreateDirectory(dir);
+                    System.IO.File.WriteAllBytes(dest, png);
+                    savedPath = System.IO.Path.GetFullPath(dest);
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                error = ex.GetBaseException().Message;
+                return false;
+            }
+            finally
+            {
+                ShaderUtil.allowAsyncCompilation = prevAsyncCompile;
+                RenderTexture.active = prevRt;
+                DestroyHolderAndBakedMeshes(holder);
+                if (rt) { rt.Release(); UnityEngine.Object.DestroyImmediate(rt); }
+                if (comp) UnityEngine.Object.DestroyImmediate(comp);
+                if (camGo) UnityEngine.Object.DestroyImmediate(camGo);
+                if (lightGo) UnityEngine.Object.DestroyImmediate(lightGo);
+                if (!hadHcBody && hcBodyMat) { UnityEngine.Object.DestroyImmediate(hcBodyMat); hcBodyMat = null; }
+                if (!hadHcLayer && hcLayerMat) { UnityEngine.Object.DestroyImmediate(hcLayerMat); hcLayerMat = null; }
+            }
+        }
+
+        internal bool FocusSpotHeadless(Entry row, bool highContrast, bool xray, out string error)
+        {
+            error = "";
+            if (row == null) { error = "Spot entry is null."; return false; }
+            highContrastPreview = highContrast && !xray;
+            xrayPreview = xray;
+            FocusSpotInPose(row);
+            ApplyHighContrastToPreviews();
+            SceneView.RepaintAll();
+            return true;
+        }
+
+        internal static void ExitReviewModeHeadless()
+        {
+            ClearPosePreview();
+            RestorePreReviewCamera();
+            SceneView.RepaintAll();
+        }
+
         static void DrawRingOnTex(Texture2D tex,int cx,int cy,int radius,Color col)
         {
             int w=tex.width, h=tex.height;
